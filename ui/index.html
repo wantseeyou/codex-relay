@@ -73,6 +73,12 @@
           </div>
           <div id="model-list" class="models" aria-label="展示的模型"></div>
           <p id="models-hint" class="hint model-hint"></p>
+          <div class="advanced-fields default-fields">
+            <label class="field-label" for="default-model">默认模型</label>
+            <select id="default-model"></select>
+            <label class="field-label" for="default-reasoning">默认思考强度</label>
+            <select id="default-reasoning"></select>
+          </div>
           <details id="advanced-options">
             <summary>高级选项</summary>
             <div class="advanced-fields">
@@ -114,9 +120,10 @@
         <p id="official-hint" class="hint official-hint" hidden>
           使用 Codex 官方服务。已有官方配置会原样保留。
         </p>
+        <p class="hint">应用时会自动关闭 Codex，备份并将本机官方/公司会话切换到所选配置，再重新打开。请先结束正在运行的任务。</p>
         <div class="actions">
-          <button id="apply" class="primary" type="button">应用</button>
-          <button id="restart" type="button">重启 Codex</button>
+          <button id="apply" class="primary" type="button">应用并重启 Codex</button>
+          <button id="restart" type="button">仅重启</button>
         </div>
       </section>
       <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
@@ -140,7 +147,7 @@
       </p>
     </dialog>
     <footer>
-      <span>Pty-Codex-Relay <small>1.0.0</small></span
+      <span>Pty-Codex-Relay <small>1.0.1</small></span
       ><span>Windows · macOS</span>
     </footer>
   </body>

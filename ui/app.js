@@ -68,6 +68,16 @@ function renderSelection() {
   )
     ? settings.defaultModel
     : selected[0]?.id || "";
+  if (settings.defaultModel !== defaultModel) settings.defaultReasoning = null;
+  settings.defaultModel = defaultModel;
+  $("default-model").replaceChildren(...selected.map(model => new Option(model.displayName || model.id, model.id)));
+  $("default-model").value = defaultModel;
+  const model = selected.find(model => model.id === defaultModel);
+  const reasoning = $("default-reasoning");
+  reasoning.replaceChildren(new Option("使用官方默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
+  (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level, level)));
+  if (!model?.reasoningLevels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
+  reasoning.value = settings.defaultReasoning || "";
   $("model-count").textContent = "已选 " + selected.length + " 个";
   const imageReady = selected.some((model) => model.imageInput);
   $("models-hint").textContent = selected.length
@@ -201,7 +211,7 @@ function configSelection() {
     )
       throw new Error("请在模型列表中勾选高级选项使用的模型");
   }
-  return { profile, modelIds, advanced };
+  return { profile, modelIds, defaultModel: settings.defaultModel, defaultReasoning: settings.defaultReasoning || null, advanced };
 }
 
 // 每次进入配置页前验证 Key，仅成功后保存并开放下一步。
@@ -266,6 +276,14 @@ $("profile").addEventListener("change", () => {
   renderProfile();
   message("已选择" + labels[$("profile").value] + "，点击应用后生效");
 });
+$("default-model").addEventListener("change", () => {
+  settings.defaultModel = $("default-model").value;
+  settings.defaultReasoning = null;
+  renderSelection();
+});
+$("default-reasoning").addEventListener("change", () => {
+  settings.defaultReasoning = $("default-reasoning").value || null;
+});
 $("subagent-model").addEventListener("change", () => {
   settings.advanced.subagentModel = $("subagent-model").value || null;
   settings.advanced.subagentReasoning = null;
@@ -288,14 +306,15 @@ $("apply").addEventListener("click", () =>
   perform(async () => {
     const selection = configSelection();
     const { profile } = selection;
-    const view = await invoke("apply_config", selection);
+    const result = await invoke("apply_config", selection);
+    const view = result.view;
     if (profile === "company") {
       settings = view.settings;
       renderModels();
     }
     renderCurrent(view);
-    message("已应用" + labels[profile] + "，重启 Codex 后生效", "success");
-  }, "正在应用配置…"),
+    message(result.message, "success");
+  }, "正在关闭 Codex、备份并切换配置和会话，完成后将自动重新打开…"),
 );
 $("preview").addEventListener("click", () =>
   perform(async () => {
@@ -304,6 +323,7 @@ $("preview").addEventListener("click", () =>
     $("preview-status").textContent = preview.changed
       ? "以下是按当前选择合并后的配置，其他设置保留。"
       : "当前配置无需修改。";
+    $("preview-status").textContent += " " + preview.sessions;
     $("preview-content").textContent = preview.content || "（空配置）";
     $("preview-dialog").showModal();
     message("预览已生成，配置尚未写入");

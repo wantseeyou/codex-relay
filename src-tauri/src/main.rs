@@ -2,7 +2,8 @@
 mod config;
 mod models;
 mod restart;
-use config::{Advanced, Preview, Settings, Store, Verification, View};
+mod sessions;
+use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
 use std::{collections::BTreeSet, path::PathBuf};
 use tauri::Manager;
 
@@ -46,9 +47,13 @@ fn selected_settings(
     mut settings: Settings,
     profile: &str,
     model_ids: Vec<String>,
+    default_model: String,
+    default_reasoning: Option<String>,
     advanced: Advanced,
 ) -> Result<Settings, String> {
     settings.advanced = advanced;
+    settings.default_model = default_model;
+    settings.default_reasoning = default_reasoning;
     if profile == "company" {
         let ids: BTreeSet<_> = model_ids.iter().collect();
         let available: BTreeSet<_> = settings.models.iter().map(|model| &model.id).collect();
@@ -57,18 +62,6 @@ fn selected_settings(
         }
         for model in &mut settings.models {
             model.selected = ids.contains(&model.id);
-        }
-        if !settings
-            .models
-            .iter()
-            .any(|model| model.selected && model.id == settings.default_model)
-        {
-            settings.default_model = settings
-                .models
-                .iter()
-                .find(|model| model.selected)
-                .map(|model| model.id.clone())
-                .unwrap_or_default();
         }
     }
     Ok(settings)
@@ -81,6 +74,8 @@ async fn preview_config(
     session: tauri::State<'_, Session>,
     profile: String,
     model_ids: Vec<String>,
+    default_model: String,
+    default_reasoning: Option<String>,
     advanced: Advanced,
 ) -> Result<Preview, String> {
     let verified = session.settings.lock().await;
@@ -88,6 +83,8 @@ async fn preview_config(
         verified.clone().ok_or("请先验证 API Key")?,
         &profile,
         model_ids,
+        default_model,
+        default_reasoning,
         advanced,
     )?;
     store.preview(&profile, settings)
@@ -100,27 +97,42 @@ async fn apply_config(
     session: tauri::State<'_, Session>,
     profile: String,
     model_ids: Vec<String>,
+    default_model: String,
+    default_reasoning: Option<String>,
     advanced: Advanced,
-) -> Result<View, String> {
+) -> Result<ApplyResult, String> {
     let mut verified = session.settings.lock().await;
     let settings = selected_settings(
         verified.clone().ok_or("请先验证 API Key")?,
         &profile,
         model_ids,
+        default_model,
+        default_reasoning,
         advanced,
     )?;
-    store.apply(&profile, settings.clone())?;
-    *verified = Some(settings);
-    store.view()
+    let store = store.inner().clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || store.apply_and_restart(&profile, settings))
+            .await
+            .map_err(|_| {
+                "应用任务异常终止；请保持 Codex 关闭，重新打开工具后再次应用以恢复".to_string()
+            })??;
+    *verified = Some(result.view.settings.clone());
+    Ok(result)
 }
 
 // 等待客户端正常退出后重新启动。
 #[tauri::command]
-async fn restart_codex(session: tauri::State<'_, Session>) -> Result<String, String> {
-    if session.settings.lock().await.is_none() {
+async fn restart_codex(
+    store: tauri::State<'_, Store>,
+    session: tauri::State<'_, Session>,
+) -> Result<String, String> {
+    let verified = session.settings.lock().await;
+    if verified.is_none() {
         return Err("请先验证 API Key".into());
     }
-    tauri::async_runtime::spawn_blocking(restart::restart)
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.restart_only())
         .await
         .map_err(|_| "重启任务异常终止".to_string())?
 }
@@ -149,6 +161,7 @@ fn main() {
             app.manage(Store {
                 data_dir,
                 config_path,
+                codex_home,
             });
             Ok(())
         })

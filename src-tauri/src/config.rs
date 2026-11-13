@@ -1,4 +1,8 @@
-use crate::models::{self, Model};
+use crate::{
+    models::{self, Model},
+    restart::Client,
+    sessions,
+};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,6 +57,9 @@ pub struct Settings {
     pub models: Vec<Model>,
     /// 应用配置时使用的默认模型。
     pub default_model: String,
+    /// 主模型推理强度，空值沿用官方模型默认等级。
+    #[serde(default)]
+    pub default_reasoning: Option<String>,
     /// 默认折叠的高级接入选项。
     #[serde(default)]
     pub advanced: Advanced,
@@ -66,6 +73,7 @@ impl Default for Settings {
             api_key: String::new(),
             models: Vec::new(),
             default_model: String::new(),
+            default_reasoning: None,
             advanced: Advanced::default(),
         }
     }
@@ -95,6 +103,15 @@ pub struct View {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyResult {
+    /// 应用后的真实配置与保存设置。
+    pub view: View,
+    /// 会话迁移及客户端启动结果。
+    pub message: String,
+}
+
+#[derive(Serialize)]
 pub struct Verification {
     /// 已通过接口验证并保存的设置。
     pub settings: Settings,
@@ -111,6 +128,8 @@ pub struct Preview {
     pub content: String,
     /// 本次操作是否会改变当前配置。
     pub changed: bool,
+    /// 将要执行的会话迁移方向。
+    pub sessions: String,
 }
 
 struct PreparedConfig {
@@ -124,11 +143,14 @@ struct PreparedConfig {
     catalog: Option<(PathBuf, Vec<u8>)>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     /// 本工具的用户数据目录。
     pub data_dir: PathBuf,
     /// Codex 配置文件路径。
     pub config_path: PathBuf,
+    /// 会话所在目录，独立于可能通过符号链接保存的配置文件。
+    pub codex_home: PathBuf,
 }
 
 // 创建仅当前用户可访问的工具目录。
@@ -338,6 +360,13 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
         {
             return Err("请先获取模型，并选择一个展示模型作为默认模型".into());
         }
+        if let Some(level) = &settings.default_reasoning {
+            if !settings.models.iter().any(|model| {
+                model.id == settings.default_model && model.reasoning_levels.contains(level)
+            }) {
+                return Err("默认模型的官方参数不支持该思考强度".into());
+            }
+        }
         for id in [
             &settings.advanced.subagent_model,
             &settings.advanced.auto_review_model,
@@ -493,6 +522,10 @@ impl Store {
         }
         if first_setup && current(&doc) == "company" {
             saved.settings.default_model = current_model.unwrap_or_default().into();
+            saved.settings.default_reasoning = doc
+                .get("model_reasoning_effort")
+                .and_then(Item::as_str)
+                .map(str::to_string);
         }
         if !models
             .iter()
@@ -504,10 +537,28 @@ impl Store {
                 .map(|model| model.id.clone())
                 .unwrap_or_default();
         }
+        if !models.iter().any(|model| {
+            model.id == saved.settings.default_model
+                && saved
+                    .settings
+                    .default_reasoning
+                    .as_ref()
+                    .is_some_and(|level| model.reasoning_levels.contains(level))
+        }) {
+            saved.settings.default_reasoning = None;
+        }
         saved.settings.api_key = api_key;
         saved.settings.models = models;
         saved.settings = validated(saved.settings, false)?;
-        self.persist(&saved)?;
+        if sessions::has_pending(&self.data_dir)? {
+            let recovery =
+                "检测到未完成的会话迁移。本次验证暂不写入设置，点击应用后先恢复上次操作。";
+            warning = Some(
+                warning.map_or_else(|| recovery.to_string(), |text| format!("{text} {recovery}")),
+            );
+        } else {
+            self.persist(&saved)?;
+        }
         Ok(Verification {
             settings: saved.settings,
             warning,
@@ -522,6 +573,7 @@ impl Store {
         let original = read_optional(&self.config_path)?;
         let mut doc = parse(original.as_deref().unwrap_or_default())?;
         let mut saved = self.load()?;
+        saved.settings = validated(settings, profile == "company")?;
         if profile == "official" && original.is_some() && current(&doc) == "official" {
             return Ok(PreparedConfig {
                 original,
@@ -531,9 +583,6 @@ impl Store {
             });
         }
         let mut catalog = None;
-        if profile == "company" {
-            saved.settings = validated(settings, true)?;
-        }
         if current(&doc) == "official" {
             saved.official_baseline = Some(doc.to_string());
         }
@@ -601,6 +650,9 @@ impl Store {
             catalog = Some((catalog_path.clone(), catalog_bytes));
             doc["model_provider"] = value(PROVIDER);
             doc["model"] = value(&saved.settings.default_model);
+            if let Some(level) = &saved.settings.default_reasoning {
+                doc["model_reasoning_effort"] = value(level);
+            }
             doc["model_catalog_json"] = value(catalog_path.to_string_lossy().to_string());
             table(&mut doc, "features")?.insert("image_generation", value(true));
             let provider = table(&mut doc, "model_providers")?
@@ -691,36 +743,102 @@ impl Store {
             config_path: self.config_path.to_string_lossy().into(),
             content: toml_edit::ser::to_string_pretty(&doc).map_err(|_| "无法生成脱敏预览")?,
             changed: prepared.original.as_deref() != Some(prepared.content.as_str()),
+            sessions: if profile == "company" {
+                "应用时关闭 Codex，将本机 openai / custom 历史切换为公司会话，然后重新打开。"
+            } else {
+                "应用时关闭 Codex，将本机公司 / custom 历史切换为 openai 会话，然后重新打开。"
+            }
+            .into(),
         })
     }
 
-    // 再次读取并合并当前配置，备份后原子写入且检测外部修改。
-    pub fn apply(&self, profile: &str, settings: Settings) -> Result<(), String> {
+    // 与应用共用跨进程锁；未完成迁移必须先通过应用流程恢复。
+    pub fn restart_only(&self) -> Result<String, String> {
         let _lock = self.lock()?;
+        if sessions::has_pending(&self.data_dir)? {
+            return Err("存在未完成的会话迁移，请点击应用以恢复后再启动 Codex".into());
+        }
+        crate::restart::restart()
+    }
+
+    // 验证输入后关闭客户端，恢复未完成操作，再应用配置和会话并启动。
+    pub fn apply_and_restart(
+        &self,
+        profile: &str,
+        settings: Settings,
+    ) -> Result<ApplyResult, String> {
+        let message = {
+            let _lock = self.lock()?;
+            self.prepare(profile, settings.clone())?;
+            let client = Client::discover()?;
+            client.stop()?;
+            client.ensure_no_session_writers()?;
+            let writer_guard = sessions::lock_idle_home(&self.codex_home)?;
+            sessions::recover(&self.data_dir)?;
+            let (count, backup) = self.apply_stopped(profile, settings)?;
+            drop(writer_guard);
+            let summary = format!(
+                "配置已应用，已迁移 {count} 个会话文件。备份：{}。",
+                backup.display()
+            );
+            match client.start() {
+                Ok(()) => format!("{summary} Codex 已重新打开"),
+                Err(error) => format!("{summary} {error}；无需再次应用配置"),
+            }
+        };
+        Ok(ApplyResult {
+            view: self.view()?,
+            message,
+        })
+    }
+
+    // 仅在客户端退出且持有配置锁时执行，文件与数据库共用恢复日志。
+    fn apply_stopped(&self, profile: &str, settings: Settings) -> Result<(usize, PathBuf), String> {
         let prepared = self.prepare(profile, settings)?;
-        if prepared.original.as_deref() == Some(prepared.content.as_str())
-            && prepared.catalog.is_none()
-        {
-            return Ok(());
+        let doc = parse(prepared.original.as_deref().unwrap_or_default())?;
+        let sqlite_home = doc
+            .get("sqlite_home")
+            .and_then(Item::as_str)
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("CODEX_SQLITE_HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| self.codex_home.clone());
+        if !sqlite_home.is_absolute() {
+            return Err("sqlite_home 必须使用绝对路径才能迁移会话，客户端保持关闭".into());
         }
-        if read_optional(&self.config_path)? != prepared.original {
-            return Err("配置被其他程序修改，请重新预览或应用".into());
-        }
+        let mut migration = sessions::Migration::prepare(
+            &self.data_dir,
+            &self.codex_home,
+            &sqlite_home,
+            if profile == "company" {
+                PROVIDER
+            } else {
+                "openai"
+            },
+        )?;
         if let Some((path, bytes)) = &prepared.catalog {
-            atomic_write(path, bytes)?;
+            migration.stage(path, bytes)?;
         }
         if let Some(text) = &prepared.original {
             let initial_backup = self.data_dir.join("original-config.toml");
             if !initial_backup.exists() {
-                atomic_write(&initial_backup, text.as_bytes())?;
+                migration.stage(&initial_backup, text.as_bytes())?;
             }
-            atomic_write(&self.data_dir.join("previous-config.toml"), text.as_bytes())?;
+            migration.stage(&self.data_dir.join("previous-config.toml"), text.as_bytes())?;
         }
-        // 先保留恢复依据，再切换配置；失败时当前配置归属仍从实际文件读取。
-        self.persist(&prepared.saved)?;
+        migration.stage(
+            &self.data_dir.join("settings.json"),
+            &serde_json::to_vec_pretty(&prepared.saved).map_err(|_| "无法保存设置")?,
+        )?;
+        if prepared.original.as_deref() != Some(prepared.content.as_str()) {
+            migration.stage(&self.config_path, prepared.content.as_bytes())?;
+        }
         if read_optional(&self.config_path)? != prepared.original {
-            return Err("配置被其他程序修改，请重新应用".into());
+            return Err("配置被其他程序修改，请重新应用；客户端保持关闭".into());
         }
-        atomic_write(&self.config_path, prepared.content.as_bytes())
+        migration.commit()
     }
 }

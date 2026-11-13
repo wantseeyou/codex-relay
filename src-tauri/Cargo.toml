@@ -1,6 +1,6 @@
 [package]
 name = "codex-relay"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Codex 配置工具"
 
@@ -16,6 +16,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tempfile = "3"
 dirs = "6"
 fs2 = "0.4"
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }
+sha2 = "0.10"
+zstd = "0.13"
+filetime = "0.2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

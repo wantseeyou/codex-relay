@@ -1,80 +1,240 @@
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::process::Command;
 
-// 向标准应用目录中的客户端发送正常退出请求，不强制终止任务。
+// 识别官方 CLI 和独立会话服务的发行文件名，排除本配置工具。
+#[cfg(any(target_os = "macos", test))]
+fn is_session_writer(name: &str) -> bool {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    name == "codex"
+        || name == "codex-app-server"
+        || name.starts_with("codex-app-server-")
+        || name.starts_with("codex-aarch64-")
+        || name.starts_with("codex-x86_64-")
+}
+
+pub struct Client {
+    /// macOS bundle 路径或 Windows 应用启动信息。
+    target: String,
+}
+
 #[cfg(target_os = "macos")]
-pub fn restart() -> Result<String, String> {
-    use std::path::PathBuf;
-    let user_apps = dirs::home_dir()
-        .ok_or("无法确定用户目录")?
-        .join("Applications");
-    let candidates = [
-        PathBuf::from("/Applications/Codex.app"),
-        user_apps.join("Codex.app"),
-        PathBuf::from("/Applications/ChatGPT.app"),
-        user_apps.join("ChatGPT.app"),
-    ];
-    let path = candidates
+impl Client {
+    // 优先选择正在运行的客户端，再查找标准安装目录。
+    pub fn discover() -> Result<Self, String> {
+        let user_apps = dirs::home_dir()
+            .ok_or("无法确定用户目录")?
+            .join("Applications");
+        let paths: Vec<_> = [
+            PathBuf::from("/Applications/Codex.app"),
+            user_apps.join("Codex.app"),
+            PathBuf::from("/Applications/ChatGPT.app"),
+            user_apps.join("ChatGPT.app"),
+        ]
         .into_iter()
-        .find(|path| path.join("Contents/Info.plist").is_file())
-        .ok_or("未找到 Codex 或 ChatGPT，请安装到 Applications 后重试，或手动重启")?;
-    let output = Command::new("/usr/bin/osascript")
-        .args([
-            "-l",
-            "JavaScript",
-            "-e",
-            include_str!("../scripts/quit-macos.js"),
-            "--",
-        ])
-        .arg(&path)
-        .output()
-        .map_err(|_| "无法请求客户端退出")?;
-    if !output.status.success() {
-        return Err("客户端未能在 20 秒内正常退出，请结束任务并手动退出后重试".into());
+        .filter(|path| path.join("Contents/Info.plist").is_file())
+        .collect();
+        if paths.is_empty() {
+            return Err("未找到 Codex 或 ChatGPT，请安装到 Applications 后重试".into());
+        }
+        let output = Command::new("/usr/bin/osascript")
+            .args([
+                "-l",
+                "JavaScript",
+                "-e",
+                include_str!("../scripts/quit-macos.js"),
+                "--",
+                "discover",
+            ])
+            .args(&paths)
+            .output()
+            .map_err(|_| "无法识别客户端")?;
+        if !output.status.success() {
+            return Err("无法识别客户端".into());
+        }
+        Ok(Self {
+            target: String::from_utf8_lossy(&output.stdout).trim().into(),
+        })
     }
-    let output = Command::new("/usr/bin/open")
-        .arg("-a")
-        .arg(&path)
-        .output()
-        .map_err(|_| "无法启动客户端")?;
-    if !output.status.success() {
-        return Err("客户端启动失败，请手动打开".into());
+
+    // 正常退出并确认客户端及其会话服务已停止，超时不修改配置。
+    pub fn stop(&self) -> Result<(), String> {
+        self.state("stop").map_err(|_| {
+            "客户端未在 20 秒内正常退出，配置和会话尚未修改；请结束任务后重试".to_string()
+        })?;
+        self.wait_for_services()
     }
-    Ok(format!(
-        "已请求启动 {}",
-        path.file_stem().unwrap_or_default().to_string_lossy()
-    ))
+
+    // 等待应用目录内的会话服务退出，不将常驻崩溃报告程序当作客户端。
+    fn wait_for_services(&self) -> Result<(), String> {
+        let root = std::fs::canonicalize(&self.target).map_err(|_| "无法定位客户端")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let output = Command::new("/bin/ps")
+                .args(["-axo", "comm="])
+                .output()
+                .map_err(|_| "无法检查客户端后台服务")?;
+            if !output.status.success() {
+                return Err("无法检查客户端后台服务".into());
+            }
+            let alive = String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                let path = std::path::Path::new(line.trim());
+                path.starts_with(&root)
+                    && !path.file_name().is_some_and(|name| {
+                        name == "browser_crashpad_handler" || name == "chrome_crashpad_handler"
+                    })
+            });
+            if !alive {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("客户端后台服务仍在运行，配置和会话尚未修改；请完全退出后重试".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+
+    // 拒绝与仍在写会话的独立 CLI 或编辑器后端并发迁移。
+    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
+        let output = Command::new("/bin/ps")
+            .args(["-axo", "comm="])
+            .output()
+            .map_err(|_| "无法检查其他 Codex 进程")?;
+        if !output.status.success() {
+            return Err("无法检查其他 Codex 进程".into());
+        }
+        if String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+            std::path::Path::new(line.trim())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_session_writer)
+        }) {
+            return Err(
+                "还有 Codex 命令行或编辑器后端在运行，请关闭后再应用；配置和会话尚未修改".into(),
+            );
+        }
+        Ok(())
+    }
+
+    // 打开同一个客户端并确认它已进入运行状态。
+    pub fn start(&self) -> Result<(), String> {
+        let status = Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(&self.target)
+            .status()
+            .map_err(|_| "无法启动客户端")?;
+        if !status.success() {
+            return Err("客户端启动失败，请手动打开".into());
+        }
+        self.state("started")
+            .map_err(|_| "客户端已收到启动请求，但尚未确认运行，请手动检查".into())
+    }
+
+    // 通过 AppKit 读取实时应用状态，路径仅作为参数传递。
+    fn state(&self, action: &str) -> Result<(), String> {
+        let output = Command::new("/usr/bin/osascript")
+            .args([
+                "-l",
+                "JavaScript",
+                "-e",
+                include_str!("../scripts/quit-macos.js"),
+                "--",
+                action,
+                &self.target,
+            ])
+            .output()
+            .map_err(|_| "无法调用系统应用服务")?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err("客户端状态检查失败".into())
+        }
+    }
 }
 
-// 使用已注册的 Windows 应用身份或运行路径重启客户端。
 #[cfg(target_os = "windows")]
-pub fn restart() -> Result<String, String> {
-    use std::{io::Write, os::windows::process::CommandExt, process::Stdio};
-    let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "无法启动 Windows 应用控制服务")?;
-    child
-        .stdin
-        .take()
-        .ok_or("无法发送重启指令")?
-        .write_all(include_bytes!("../scripts/restart-windows.ps1"))
-        .map_err(|_| "发送重启指令失败")?;
-    let output = child.wait_with_output().map_err(|_| "无法获取重启结果")?;
-    if !output.status.success() {
-        return Err(
-            "无法正常重启：请确认已安装 Codex、结束正在执行的任务，并手动退出后重试".into(),
-        );
+impl Client {
+    // 记录已注册应用身份或实际运行路径，关闭后仍可启动同一客户端。
+    pub fn discover() -> Result<Self, String> {
+        Ok(Self {
+            target: Self::command("discover", "")?,
+        })
     }
-    Ok("已请求启动 Codex".into())
+
+    // 等待主窗口和所属后台进程退出后才允许修改会话。
+    pub fn stop(&self) -> Result<(), String> {
+        Self::command("stop", &self.target).map(|_| ())
+    }
+
+    // 拒绝在独立 CLI 或编辑器后端仍运行时改写历史。
+    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
+        Self::command("quiescent", &self.target).map(|_| ())
+    }
+
+    // 使用先前记录的身份启动客户端并等待进程出现。
+    pub fn start(&self) -> Result<(), String> {
+        Self::command("start", &self.target).map(|_| ())
+    }
+
+    // 使用临时脚本与独立参数调用 PowerShell，避免插值执行路径内容。
+    fn command(action: &str, target: &str) -> Result<String, String> {
+        use std::os::windows::process::CommandExt;
+        let dir = tempfile::tempdir().map_err(|_| "无法创建客户端控制脚本")?;
+        let script = dir.path().join("client.ps1");
+        std::fs::write(&script, include_bytes!("../scripts/restart-windows.ps1"))
+            .map_err(|_| "无法保存客户端控制脚本")?;
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
+            .args(["-Action", action, "-Target", target])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|_| "无法启动 Windows 应用控制服务")?;
+        if !output.status.success() {
+            return Err(match action {
+                "stop" => "客户端未能正常退出，配置和会话尚未修改；请结束任务后重试",
+                "start" => "客户端启动未确认，请手动打开 Codex",
+                "quiescent" => {
+                    "还有 Codex 命令行或编辑器后端在运行，请关闭后再应用；配置和会话尚未修改"
+                }
+                _ => "未找到已安装的 Codex 或 ChatGPT",
+            }
+            .into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+    }
 }
 
-// 明确提示首版不支持的平台。
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl Client {
+    // 明确提示不支持的目标平台。
+    pub fn discover() -> Result<Self, String> {
+        Err("仅支持 Windows 和 macOS".into())
+    }
+    // 不在未知平台上执行退出操作。
+    pub fn stop(&self) -> Result<(), String> {
+        Err("不支持的平台".into())
+    }
+    // 不允许未知平台写入会话。
+    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
+        Err("不支持的平台".into())
+    }
+    // 不在未知平台上执行启动操作。
+    pub fn start(&self) -> Result<(), String> {
+        Err("不支持的平台".into())
+    }
+}
+
+// 退出和启动复用同一个客户端身份，避免需要点击两次。
 pub fn restart() -> Result<String, String> {
-    Err("首版仅支持 Windows 和 macOS 重启".into())
+    let client = Client::discover()?;
+    client.stop()?;
+    client.start()?;
+    Ok("Codex 已重新打开".into())
 }
