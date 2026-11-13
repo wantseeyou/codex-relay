@@ -1,0 +1,17 @@
+{
+  "name": "codex-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "check": "node --check ui/app.js",
+    "check:version": "node scripts/check-version.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.0",
+    "prettier": "^3.5.3"
+  }
+}

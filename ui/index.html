@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pty-Codex-Relay</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <img src="logo.svg" alt="" width="48" height="48" />
+        <h1>Pty-Codex-Relay</h1>
+        <p>连接你的服务，开始工作。</p>
+      </header>
+      <section id="key-screen" aria-label="验证 API Key">
+        <h2>先验证 API Key</h2>
+        <p class="hint">
+          验证通过后即可选择配置。每次打开都会自动验证已保存的 Key。
+        </p>
+        <form id="key-form">
+          <label class="field-label" for="api-key">API Key</label>
+          <div class="keybox">
+            <input
+              id="api-key"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="请输入 API Key"
+              required
+              disabled
+            />
+            <button
+              id="reveal-key"
+              class="text-button"
+              type="button"
+              aria-label="显示 Key"
+              aria-pressed="false"
+              disabled
+            >
+              显示
+            </button>
+          </div>
+          <p id="service-address" class="hint address"></p>
+          <button id="verify" class="primary full" type="submit" disabled>
+            验证并进入
+          </button>
+        </form>
+      </section>
+      <section id="home-screen" aria-label="配置" hidden>
+        <div class="account">
+          <span>Key 已验证</span>
+          <button id="change-key" class="text-button" type="button">
+            修改 Key
+          </button>
+        </div>
+        <label class="field-label" for="profile">使用配置</label>
+        <select id="profile">
+          <option value="company" selected>公司配置</option>
+          <option value="official">官方配置</option>
+        </select>
+        <p id="current-label" class="hint current"></p>
+        <p id="verification-warning" class="hint" hidden></p>
+        <div id="company-settings">
+          <div class="list-heading">
+            <span>选择模型</span><span id="model-count"></span>
+          </div>
+          <div id="model-list" class="models" aria-label="展示的模型"></div>
+          <p id="models-hint" class="hint model-hint"></p>
+        </div>
+        <p id="official-hint" class="hint official-hint" hidden>
+          使用 Codex 官方服务。已有官方配置会原样保留。
+        </p>
+        <div class="actions">
+          <button id="apply" class="primary" type="button">应用</button>
+          <button id="restart" type="button">重启 Codex</button>
+        </div>
+      </section>
+      <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
+    </main>
+    <footer>
+      <span>Pty-Codex-Relay <small>1.0.0</small></span
+      ><span>Windows · macOS</span>
+    </footer>
+  </body>
+</html>

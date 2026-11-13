@@ -1,0 +1,53 @@
+{
+  "source": "openai/codex c0cc9fc820f62e4dbdde68214dd6d792d6c8a7ee codex-rs/models-manager/models.json",
+  "data": [
+    {
+      "id": "gpt-6-astra",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-6-sol",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-6-luna",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-5.6-terra",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-5.6-luna",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-daybreak-blue-latest",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-daybreak-red-latest",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "gpt-5.5",
+      "input_modalities": ["text", "image"]
+    },
+    {
+      "id": "codex-auto-review",
+      "input_modalities": ["text", "image"]
+    }
+  ]
+}

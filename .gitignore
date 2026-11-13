@@ -1,0 +1,10 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+*.log
+.env
+.env.*
+settings.json
+auth.json
+installers/

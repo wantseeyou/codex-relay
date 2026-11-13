@@ -1,0 +1,27 @@
+---
+status: accepted
+---
+
+# Codex 直连公司现有 API
+
+2026-11-13 确认：使用轻量配置器保存和切换官方、自定义配置，保留 Codex 内置 image_gen；员工电脑不运行本地网关，也不新增独立中转服务。用户允许在公司现有 API 服务中处理图片兼容，因此将模型名映射和协议适配放在现有服务端，减少客户端的常驻组件与维护成本。首版覆盖 Windows x64 和 Apple Silicon Mac。
+
+2026-11-14 更新：界面改为 Key 验证入口和配置页。每次启动验证保存的 Key，修改后必须重新验证；验证状态仅在内存中保存，应用及重启命令也检查验证状态。配置页使用官方/公司下拉框，公司模式直接展示模型复选框，底部仅保留应用和重启。新用户默认公司，已有 custom 识别为公司，已有官方配置保持不变。不增加生图模型选择。
+
+为覆盖新用户，接口缺失图片能力时，仅对已核对官方目录中的精确模型 ID 补全图片能力；已有设置优先，接口明确声明具有最高优先级。未知模型由公司接口提供能力，不根据名称前缀推断。旧目录导入失败单独提示，不阻断 Key 验证成功后的官方恢复。
+
+MCP 沿用现有 config.toml，定点修改连接字段时保留已有内容，不增加独立管理功能。没有配置文件的新用户从最小配置开始。
+
+## 兼容约束
+
+已核对 Codex++ v2.6.7 和 Codex c0cc9fc820。原始 Codex 源码的 actor authorization 分支允许通过 Provider 配置启用原生图片工具，不依赖本地代理补丁；仍受图片功能开关、缓存套餐、Provider 能力和聊天模型图片输入能力等条件限制。该启用方式依赖具体客户端实现，不能保证未验证的版本可用。
+
+当前内置工具复用聊天 Provider 的地址和认证，固定请求模型 gpt-image-2；生成和编辑图片均使用 JSON，响应要求 created 与 data[].b64_json。公司现有服务需接受这些请求，并按需映射到实际图片模型、转换改图格式与图片结果。actor 占位头不授予服务端权限，服务端须接受或忽略该头，并验证真实 API Key。
+
+依据：Codex [能力判定](../../../codex/codex-rs/model-provider-info/src/lib.rs)、[工具注册](../../../codex/codex-rs/core/src/tools/spec_plan.rs)、[图片工具](../../../codex/codex-rs/ext/image-generation/src/tool.rs)、[图片接口](../../../codex/codex-rs/codex-api/src/endpoint/images.rs)，以及 Codex++ [配置生成](../../../CodexPlusPlus/crates/codex-plus-core/src/relay_config.rs)、[图片适配](../../../CodexPlusPlus/crates/codex-plus-core/src/gateway/images.rs)。
+
+## 验收边界
+
+已实现配置器，并在 Apple Silicon Mac 完成配置保存与切换、模型获取与展示选择及文件保留验证。本机安装版 Codex CLI 0.169.0-alpha.11.1 已通过直连模拟上游的原生生成、改图和图片落盘验证。
+
+尚未完成 Windows 真机验证、客户端重启实测或公司真实图片接口联调。上线前仍需在目标平台确认客户端重启后的配置生效，以及直连公司的真实生成和改图。具体已执行检查见 README 的验证状态；打包成功不代表真实接口已通过。
