@@ -126,6 +126,42 @@ h2 {
   font-weight: 500;
   margin-bottom: 9px;
 }
+.field-heading,
+.preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 9px;
+}
+.field-heading .field-label,
+.preview-heading h2 {
+  margin: 0;
+}
+dialog {
+  width: min(680px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--inverse);
+}
+dialog::backdrop {
+  background: #0008;
+}
+#preview-content {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--soft);
+  font-size: 11px;
+  line-height: 1.6;
+}
 .keybox {
   height: 46px;
   border: 1px solid var(--line);
@@ -241,6 +277,41 @@ input[type="checkbox"] {
 }
 .official-hint {
   padding: 22px 0;
+}
+#advanced-options {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+.advanced-fields {
+  padding-top: 14px;
+}
+.advanced-fields .field-label:not(:first-child) {
+  margin-top: 14px;
+}
+.advanced-fields .hint {
+  margin-top: 7px;
+  font-size: 11px;
+}
+#max-threads {
+  width: 100%;
+  height: 43px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inverse);
+}
+.remote-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  font-size: 13px;
 }
 .actions {
   display: grid;

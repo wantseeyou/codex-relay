@@ -8,6 +8,12 @@ use std::time::Duration;
 pub struct Model {
     /// 上游模型标识。
     pub id: String,
+    /// 官方菜单显示名；未收录模型显示实际模型 ID。
+    #[serde(default)]
+    pub display_name: String,
+    /// 名称、窗口及推理参数是否来自随包官方目录。
+    #[serde(default)]
+    pub official_metadata: bool,
     /// 是否显示在 Codex 模型列表中。
     #[serde(default)]
     pub selected: bool,
@@ -19,6 +25,12 @@ pub struct Model {
     pub image_capability_known: bool,
     /// 上游明确提供的上下文窗口。
     pub context_window: Option<u64>,
+    /// 官方允许的最大上下文窗口，区别于默认窗口。
+    pub max_context_window: Option<u64>,
+    /// 官方模型支持的多代理协议版本。
+    pub multi_agent_version: Option<String>,
+    /// 官方 Ultra 模式下使用的子代理推理等级。
+    pub multi_agent_reasoning_effort: Option<String>,
     /// 上游明确支持的推理强度。
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
@@ -163,6 +175,12 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
             .unwrap_or_default();
         models.push(Model {
             id: id.to_string(),
+            display_name: row
+                .get("display_name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string(),
+            official_metadata: false,
             selected: false,
             image_input: modalities
                 .is_some_and(|items| items.iter().any(|value| value.as_str() == Some("image"))),
@@ -172,6 +190,15 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
                 .or_else(|| row.get("context_length"))
                 .and_then(Value::as_u64)
                 .filter(|size| *size > 0 && *size <= i64::MAX as u64),
+            max_context_window: row.get("max_context_window").and_then(Value::as_u64),
+            multi_agent_version: row
+                .get("multi_agent_version")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            multi_agent_reasoning_effort: row
+                .get("multi_agent_reasoning_effort")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             reasoning_levels: levels,
             default_reasoning_level: row
                 .get("default_reasoning_level")
@@ -215,23 +242,31 @@ pub fn inherit_metadata(model: &mut Model, previous: &Model) {
         model.image_input = previous.image_input;
         model.image_capability_known = true;
     }
-    if model.context_window.is_none() {
-        model.context_window = previous.context_window;
-    }
-    if model.reasoning_levels.is_empty() {
-        model.reasoning_levels = previous.reasoning_levels.clone();
-    }
-    if model.default_reasoning_level.is_none() {
-        model.default_reasoning_level = previous.default_reasoning_level.clone();
-    }
+}
+
+// 按精确模型 ID 使用官方显示名、窗口与推理参数，未知模型不猜测。
+pub fn use_official_metadata(model: &mut Model, official: Option<&Model>) {
+    model.official_metadata = official.is_some();
+    model.display_name =
+        official.map_or_else(|| model.id.clone(), |entry| entry.display_name.clone());
+    model.context_window = official.and_then(|entry| entry.context_window);
+    model.max_context_window = official.and_then(|entry| entry.max_context_window);
+    model.multi_agent_version = official.and_then(|entry| entry.multi_agent_version.clone());
+    model.multi_agent_reasoning_effort =
+        official.and_then(|entry| entry.multi_agent_reasoning_effort.clone());
+    model.reasoning_levels = official
+        .map(|entry| entry.reasoning_levels.clone())
+        .unwrap_or_default();
+    model.default_reasoning_level =
+        official.and_then(|entry| entry.default_reasoning_level.clone());
 }
 
 // 为选中的模型构建 Codex 原生目录，保留官方基础指令。
-pub fn catalog(models: &[Model]) -> Value {
+pub fn catalog(models: &[Model], auto_review_model: Option<&str>) -> Value {
     let rows: Vec<Value> = models.iter().filter(|model| model.selected).enumerate().map(|(index, model)| {
         let levels: Vec<Value> = model.reasoning_levels.iter().map(|level| json!({"effort": level, "description": level})).collect();
         let mut value = json!({
-            "slug": model.id, "display_name": model.id,
+            "slug": model.id, "display_name": model.display_name,
             "supported_reasoning_levels": levels, "shell_type": "unified_exec",
             "visibility": "list", "supported_in_api": true, "priority": index,
             "support_verbosity": false, "supports_reasoning_summary_parameter": false,
@@ -249,8 +284,17 @@ pub fn catalog(models: &[Model]) -> Value {
         }
         if let Some(window) = model.context_window {
             value["context_window"] = json!(window);
+        }
+        if let Some(window) = model.max_context_window {
             value["max_context_window"] = json!(window);
         }
+        if let Some(version) = &model.multi_agent_version {
+            value["multi_agent_version"] = json!(version);
+        }
+        if let Some(effort) = &model.multi_agent_reasoning_effort {
+            value["multi_agent_reasoning_effort"] = json!(effort);
+        }
+        value["auto_review_model_override"] = json!(auto_review_model.unwrap_or(&model.id));
         value
     }).collect();
     json!({"models": rows})

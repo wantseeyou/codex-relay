@@ -4,4 +4,4 @@
 
 本项目参考了 Codex++ 的行为进行分析，未复制其实现代码。依赖包遵循各自许可证。
 
-`src-tauri/assets/model-capabilities.json` 从同一 Codex 版本的 `codex-rs/models-manager/models.json` 提取模型标识及 `input_modalities`，用于新安装时补全明确已知的图片能力，按同一许可证使用。接口和用户已有配置优先。
+`src-tauri/assets/model-capabilities.json` 从同一 Codex 版本的 `codex-rs/models-manager/models.json` 提取模型标识、显示名、默认/最大上下文窗口、推理等级、多代理参数及 `input_modalities`，按同一许可证使用。名称、窗口与推理参数使用官方目录的精确匹配；图片能力仍以接口声明、已有设置、官方补全的顺序处理。

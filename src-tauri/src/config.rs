@@ -10,6 +10,37 @@ use std::{
 use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 
 pub const PROVIDER: &str = "codex_relay_company";
+const CONNECTION_FIELDS: &[&str] = &[
+    "model_provider",
+    "model",
+    "model_catalog_json",
+    "openai_base_url",
+    "model_context_window",
+    "model_auto_compact_token_limit",
+    "model_auto_compact_token_limit_scope",
+    "model_reasoning_effort",
+];
+const AGENT_FIELDS: &[&str] = &[
+    "default_subagent_model",
+    "default_subagent_reasoning_effort",
+    "max_concurrent_threads_per_session",
+    "max_threads",
+];
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Advanced {
+    /// 子代理默认模型，空值跟随主模型。
+    pub subagent_model: Option<String>,
+    /// 子代理推理等级，空值使用客户端默认值。
+    pub subagent_reasoning: Option<String>,
+    /// 单会话子代理并发上限，空值使用客户端默认值。
+    pub max_threads: Option<u32>,
+    /// 自动审批使用的模型，空值使用主模型；不改变审批权限。
+    pub auto_review_model: Option<String>,
+    /// 公司服务支持 Responses V2 压缩时才启用。
+    pub remote_compaction: bool,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +53,9 @@ pub struct Settings {
     pub models: Vec<Model>,
     /// 应用配置时使用的默认模型。
     pub default_model: String,
+    /// 默认折叠的高级接入选项。
+    #[serde(default)]
+    pub advanced: Advanced,
 }
 
 impl Default for Settings {
@@ -32,6 +66,7 @@ impl Default for Settings {
             api_key: String::new(),
             models: Vec::new(),
             default_model: String::new(),
+            advanced: Advanced::default(),
         }
     }
 }
@@ -65,6 +100,28 @@ pub struct Verification {
     pub settings: Settings,
     /// 原模型目录导入失败时的非阻断提示。
     pub warning: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    /// 将要写入的配置文件路径。
+    pub config_path: String,
+    /// 合并后仅供查看的脱敏配置。
+    pub content: String,
+    /// 本次操作是否会改变当前配置。
+    pub changed: bool,
+}
+
+struct PreparedConfig {
+    /// 本次合并前从磁盘读取的原文。
+    original: Option<String>,
+    /// 保留原有字段后生成的配置原文。
+    content: String,
+    /// 应用成功后使用的接入与恢复设置。
+    saved: Saved,
+    /// 公司模式需要写入的模型目录及其内容。
+    catalog: Option<(PathBuf, Vec<u8>)>,
 }
 
 pub struct Store {
@@ -119,6 +176,51 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
 fn parse(text: &str) -> Result<DocumentMut, String> {
     text.parse()
         .map_err(|_| "现有 config.toml 不是有效的 TOML，已停止修改".into())
+}
+
+// 隐藏预览中的凭证、环境变量、启动参数、请求头及 URL 认证信息。
+fn redact_preview(item: &mut serde_json::Value) {
+    match item {
+        serde_json::Value::Object(table) => {
+            for (key, child) in table {
+                let name = key.to_ascii_lowercase();
+                if [
+                    "key",
+                    "token",
+                    "secret",
+                    "password",
+                    "authorization",
+                    "credential",
+                    "headers",
+                ]
+                .iter()
+                .any(|part| name.contains(part))
+                    || matches!(name.as_str(), "env" | "args" | "notify" | "command")
+                {
+                    *child = serde_json::Value::String("[已隐藏]".into());
+                } else {
+                    redact_preview(child);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                redact_preview(child);
+            }
+        }
+        serde_json::Value::String(text) => {
+            if let Ok(mut url) = reqwest::Url::parse(text) {
+                if matches!(url.scheme(), "http" | "https") {
+                    let _ = url.set_username("");
+                    let _ = url.set_password(None);
+                    url.set_query(None);
+                    url.set_fragment(None);
+                    *text = url.to_string();
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 // 识别已有 custom 公司配置、本工具配置和官方连接。
@@ -176,6 +278,35 @@ fn restore_child(
     Ok(())
 }
 
+// 恢复 V2 并发覆盖项，不改变同表中的启用状态与其他设置。
+fn restore_agent_limit(doc: &mut DocumentMut, baseline: &DocumentMut) -> Result<(), String> {
+    let key = "max_concurrent_threads_per_session";
+    let old = baseline
+        .get("features")
+        .and_then(|item| item.get("multi_agent_v2"))
+        .and_then(|item| item.get(key))
+        .cloned();
+    let current = doc
+        .get_mut("features")
+        .and_then(|item| item.get_mut("multi_agent_v2"))
+        .and_then(Item::as_table_like_mut);
+    if let Some(target) = current {
+        if let Some(value) = old {
+            target.insert(key, value);
+        } else {
+            target.remove(key);
+        }
+    } else if let Some(value) = old {
+        let target = table(doc, "features")?
+            .entry("multi_agent_v2")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("现有 multi_agent_v2 配置无法合并，已停止修改")?;
+        target.insert(key, value);
+    }
+    Ok(())
+}
+
 // 验证保存字段，应用公司配置时再要求有效 Key 和至少一个模型。
 fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String> {
     settings.base_url = models::normalize_url(&settings.base_url)?;
@@ -206,6 +337,38 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
             .any(|model| model.selected && model.id == settings.default_model)
         {
             return Err("请先获取模型，并选择一个展示模型作为默认模型".into());
+        }
+        for id in [
+            &settings.advanced.subagent_model,
+            &settings.advanced.auto_review_model,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !settings
+                .models
+                .iter()
+                .any(|model| model.selected && &model.id == id)
+            {
+                return Err("高级选项中的模型必须在当前列表中勾选".into());
+            }
+        }
+        if settings.advanced.max_threads == Some(0) {
+            return Err("子代理并发上限必须大于 0，留空使用 Codex 默认值".into());
+        }
+        if let Some(level) = &settings.advanced.subagent_reasoning {
+            let id = settings
+                .advanced
+                .subagent_model
+                .as_ref()
+                .unwrap_or(&settings.default_model);
+            if !settings
+                .models
+                .iter()
+                .any(|model| &model.id == id && model.reasoning_levels.contains(level))
+            {
+                return Err("所选子代理模型的官方参数不支持该推理等级".into());
+            }
         }
     }
     Ok(settings)
@@ -326,6 +489,7 @@ impl Store {
             if let Some(official) = known.get(model.id.as_str()) {
                 models::inherit_metadata(model, official);
             }
+            models::use_official_metadata(model, known.get(model.id.as_str()).copied());
         }
         if first_setup && current(&doc) == "company" {
             saved.settings.default_model = current_model.unwrap_or_default().into();
@@ -350,18 +514,23 @@ impl Store {
         })
     }
 
-    // 合并公司接入字段或恢复官方字段，不读取或改写 MCP、auth.json。
-    pub fn apply(&self, profile: &str, settings: Settings) -> Result<(), String> {
+    // 基于最新配置生成合并结果，预览和应用共用且不在此处写文件。
+    fn prepare(&self, profile: &str, settings: Settings) -> Result<PreparedConfig, String> {
         if !matches!(profile, "company" | "official") {
             return Err("未知配置类型".into());
         }
-        let _lock = self.lock()?;
         let original = read_optional(&self.config_path)?;
         let mut doc = parse(original.as_deref().unwrap_or_default())?;
-        if profile == "official" && original.is_some() && current(&doc) == "official" {
-            return Ok(());
-        }
         let mut saved = self.load()?;
+        if profile == "official" && original.is_some() && current(&doc) == "official" {
+            return Ok(PreparedConfig {
+                original,
+                content: doc.to_string(),
+                saved,
+                catalog: None,
+            });
+        }
+        let mut catalog = None;
         if profile == "company" {
             saved.settings = validated(settings, true)?;
         }
@@ -369,6 +538,42 @@ impl Store {
             saved.official_baseline = Some(doc.to_string());
         }
         if profile == "company" {
+            for key in [
+                "openai_base_url",
+                "model_context_window",
+                "model_auto_compact_token_limit",
+                "model_auto_compact_token_limit_scope",
+                "model_reasoning_effort",
+                "profile",
+            ] {
+                doc.remove(key);
+            }
+            let agents = table(&mut doc, "agents")?;
+            for key in AGENT_FIELDS {
+                agents.remove(key);
+            }
+            if let Some(model) = &saved.settings.advanced.subagent_model {
+                agents.insert("default_subagent_model", value(model));
+            }
+            if let Some(level) = &saved.settings.advanced.subagent_reasoning {
+                agents.insert("default_subagent_reasoning_effort", value(level));
+            }
+            if let Some(limit) = saved.settings.advanced.max_threads {
+                agents.insert(
+                    "max_concurrent_threads_per_session",
+                    value(i64::from(limit)),
+                );
+            }
+            if agents.is_empty() {
+                doc.remove("agents");
+            }
+            if let Some(v2) = doc
+                .get_mut("features")
+                .and_then(|item| item.get_mut("multi_agent_v2"))
+                .and_then(Item::as_table_like_mut)
+            {
+                v2.remove("max_concurrent_threads_per_session");
+            }
             let provider = doc
                 .get("model_providers")
                 .and_then(|item| item.get(PROVIDER));
@@ -388,39 +593,123 @@ impl Store {
                 } else {
                     catalog_a
                 };
-            let catalog = serde_json::to_vec_pretty(&models::catalog(&saved.settings.models))
-                .map_err(|_| "无法创建模型目录")?;
-            atomic_write(&catalog_path, &catalog)?;
+            let catalog_bytes = serde_json::to_vec_pretty(&models::catalog(
+                &saved.settings.models,
+                saved.settings.advanced.auto_review_model.as_deref(),
+            ))
+            .map_err(|_| "无法创建模型目录")?;
+            catalog = Some((catalog_path.clone(), catalog_bytes));
             doc["model_provider"] = value(PROVIDER);
             doc["model"] = value(&saved.settings.default_model);
             doc["model_catalog_json"] = value(catalog_path.to_string_lossy().to_string());
             table(&mut doc, "features")?.insert("image_generation", value(true));
-            let mut provider = Table::new();
-            provider["name"] = value("Codex Relay");
-            provider["base_url"] = value(&saved.settings.base_url);
-            provider["wire_api"] = value("responses");
-            provider["requires_openai_auth"] = value(false);
-            provider["experimental_bearer_token"] = value(&saved.settings.api_key);
-            let mut headers = Table::new();
-            headers["x-openai-actor-authorization"] = value("codex-relay-image-generation");
-            provider["http_headers"] = Item::Table(headers);
-            table(&mut doc, "model_providers")?.insert(PROVIDER, Item::Table(provider));
+            let provider = table(&mut doc, "model_providers")?
+                .entry(PROVIDER)
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or("专属 Provider 不是配置表，已停止修改")?;
+            provider.insert("name", value("Codex Relay"));
+            for key in [
+                "env_key",
+                "env_key_instructions",
+                "auth",
+                "aws",
+                "gateway_oauth",
+                "env_http_headers",
+            ] {
+                provider.remove(key);
+            }
+            provider.insert("base_url", value(&saved.settings.base_url));
+            provider.insert("wire_api", value("responses"));
+            provider.insert("requires_openai_auth", value(false));
+            provider.insert("experimental_bearer_token", value(&saved.settings.api_key));
+            let capabilities = provider
+                .entry("capabilities")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or("专属 Provider 能力不是配置表，已停止修改")?;
+            capabilities.insert(
+                "remote_compaction",
+                value(if saved.settings.advanced.remote_compaction {
+                    "v2"
+                } else {
+                    "unsupported"
+                }),
+            );
+            let headers = provider
+                .entry("http_headers")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or("专属 Provider 请求头不是配置表，已停止修改")?;
+            let credentials: Vec<_> = headers
+                .iter()
+                .filter(|(key, _)| {
+                    matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "authorization" | "proxy-authorization" | "x-api-key" | "api-key"
+                    )
+                })
+                .map(|(key, _)| key.to_string())
+                .collect();
+            for key in credentials {
+                headers.remove(&key);
+            }
+            headers.insert(
+                "x-openai-actor-authorization",
+                value("codex-relay-image-generation"),
+            );
         } else {
             let baseline = parse(saved.official_baseline.as_deref().unwrap_or_default())?;
-            for key in [
-                "model_provider",
-                "model",
-                "model_catalog_json",
-                "openai_base_url",
-            ] {
+            for key in CONNECTION_FIELDS {
                 restore_root(&mut doc, &baseline, key);
             }
+            for key in AGENT_FIELDS {
+                restore_child(&mut doc, &baseline, "agents", key)?;
+            }
+            restore_agent_limit(&mut doc, &baseline)?;
             restore_child(&mut doc, &baseline, "model_providers", PROVIDER)?;
             if current(&parse(original.as_deref().unwrap_or_default())?) == "company" {
                 restore_child(&mut doc, &baseline, "features", "image_generation")?;
             }
         }
-        if let Some(text) = &original {
+        Ok(PreparedConfig {
+            original,
+            content: doc.to_string(),
+            saved,
+            catalog,
+        })
+    }
+
+    // 返回最新合并结果的脱敏预览，不保存配置、设置、目录或备份。
+    pub fn preview(&self, profile: &str, settings: Settings) -> Result<Preview, String> {
+        let _lock = self.lock()?;
+        let prepared = self.prepare(profile, settings)?;
+        let mut doc: serde_json::Value =
+            toml_edit::de::from_str(&prepared.content).map_err(|_| "无法生成配置预览")?;
+        redact_preview(&mut doc);
+        Ok(Preview {
+            config_path: self.config_path.to_string_lossy().into(),
+            content: toml_edit::ser::to_string_pretty(&doc).map_err(|_| "无法生成脱敏预览")?,
+            changed: prepared.original.as_deref() != Some(prepared.content.as_str()),
+        })
+    }
+
+    // 再次读取并合并当前配置，备份后原子写入且检测外部修改。
+    pub fn apply(&self, profile: &str, settings: Settings) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let prepared = self.prepare(profile, settings)?;
+        if prepared.original.as_deref() == Some(prepared.content.as_str())
+            && prepared.catalog.is_none()
+        {
+            return Ok(());
+        }
+        if read_optional(&self.config_path)? != prepared.original {
+            return Err("配置被其他程序修改，请重新预览或应用".into());
+        }
+        if let Some((path, bytes)) = &prepared.catalog {
+            atomic_write(path, bytes)?;
+        }
+        if let Some(text) = &prepared.original {
             let initial_backup = self.data_dir.join("original-config.toml");
             if !initial_backup.exists() {
                 atomic_write(&initial_backup, text.as_bytes())?;
@@ -428,10 +717,10 @@ impl Store {
             atomic_write(&self.data_dir.join("previous-config.toml"), text.as_bytes())?;
         }
         // 先保留恢复依据，再切换配置；失败时当前配置归属仍从实际文件读取。
-        self.persist(&saved)?;
-        if read_optional(&self.config_path)? != original {
+        self.persist(&prepared.saved)?;
+        if read_optional(&self.config_path)? != prepared.original {
             return Err("配置被其他程序修改，请重新应用".into());
         }
-        atomic_write(&self.config_path, doc.to_string().as_bytes())
+        atomic_write(&self.config_path, prepared.content.as_bytes())
     }
 }

@@ -2,7 +2,7 @@
 mod config;
 mod models;
 mod restart;
-use config::{Settings, Store, Verification, View};
+use config::{Advanced, Preview, Settings, Store, Verification, View};
 use std::{collections::BTreeSet, path::PathBuf};
 use tauri::Manager;
 
@@ -41,16 +41,14 @@ async fn verify_key(
     Ok(result)
 }
 
-// 应用选择的配置并保留已有无关设置。
-#[tauri::command]
-async fn apply_config(
-    store: tauri::State<'_, Store>,
-    session: tauri::State<'_, Session>,
-    profile: String,
+// 仅允许选择本次验证返回的模型，供预览与应用共用。
+fn selected_settings(
+    mut settings: Settings,
+    profile: &str,
     model_ids: Vec<String>,
-) -> Result<View, String> {
-    let mut verified = session.settings.lock().await;
-    let mut settings = verified.clone().ok_or("请先验证 API Key")?;
+    advanced: Advanced,
+) -> Result<Settings, String> {
+    settings.advanced = advanced;
     if profile == "company" {
         let ids: BTreeSet<_> = model_ids.iter().collect();
         let available: BTreeSet<_> = settings.models.iter().map(|model| &model.id).collect();
@@ -73,6 +71,44 @@ async fn apply_config(
                 .unwrap_or_default();
         }
     }
+    Ok(settings)
+}
+
+// 预览最新配置的合并结果，凭证在本机后端脱敏后才返回界面。
+#[tauri::command]
+async fn preview_config(
+    store: tauri::State<'_, Store>,
+    session: tauri::State<'_, Session>,
+    profile: String,
+    model_ids: Vec<String>,
+    advanced: Advanced,
+) -> Result<Preview, String> {
+    let verified = session.settings.lock().await;
+    let settings = selected_settings(
+        verified.clone().ok_or("请先验证 API Key")?,
+        &profile,
+        model_ids,
+        advanced,
+    )?;
+    store.preview(&profile, settings)
+}
+
+// 应用选择的配置并保留已有无关设置。
+#[tauri::command]
+async fn apply_config(
+    store: tauri::State<'_, Store>,
+    session: tauri::State<'_, Session>,
+    profile: String,
+    model_ids: Vec<String>,
+    advanced: Advanced,
+) -> Result<View, String> {
+    let mut verified = session.settings.lock().await;
+    let settings = selected_settings(
+        verified.clone().ok_or("请先验证 API Key")?,
+        &profile,
+        model_ids,
+        advanced,
+    )?;
     store.apply(&profile, settings.clone())?;
     *verified = Some(settings);
     store.view()
@@ -120,6 +156,7 @@ fn main() {
             get_state,
             lock_session,
             verify_key,
+            preview_config,
             apply_config,
             restart_codex
         ])

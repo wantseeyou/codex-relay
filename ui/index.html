@@ -55,7 +55,12 @@
             修改 Key
           </button>
         </div>
-        <label class="field-label" for="profile">使用配置</label>
+        <div class="field-heading">
+          <label class="field-label" for="profile">使用配置</label>
+          <button id="preview" class="text-button" type="button">
+            预览配置
+          </button>
+        </div>
         <select id="profile">
           <option value="company" selected>公司配置</option>
           <option value="official">官方配置</option>
@@ -68,6 +73,43 @@
           </div>
           <div id="model-list" class="models" aria-label="展示的模型"></div>
           <p id="models-hint" class="hint model-hint"></p>
+          <details id="advanced-options">
+            <summary>高级选项</summary>
+            <div class="advanced-fields">
+              <label class="field-label" for="subagent-model">子代理模型</label>
+              <select id="subagent-model"></select>
+              <label class="field-label" for="subagent-reasoning"
+                >子代理推理等级</label
+              >
+              <select id="subagent-reasoning"></select>
+              <label class="field-label" for="max-threads"
+                >子代理并发上限</label
+              >
+              <input
+                id="max-threads"
+                type="number"
+                min="1"
+                max="4294967295"
+                step="1"
+                placeholder="留空使用 Codex 默认值"
+              />
+              <label class="field-label" for="auto-review-model"
+                >自动审批模型</label
+              >
+              <select id="auto-review-model"></select>
+              <p class="hint">
+                只选择审批使用的模型，不改变原有审批权限。模型需在上方勾选。
+              </p>
+              <label class="remote-option">
+                <input id="remote-compaction" type="checkbox" />
+                <span>启用远程压缩</span>
+              </label>
+              <p class="hint">
+                需公司服务支持 Responses V2
+                压缩协议。关闭时使用客户端摘要压缩，内置图片功能保持独立。
+              </p>
+            </div>
+          </details>
         </div>
         <p id="official-hint" class="hint official-hint" hidden>
           使用 Codex 官方服务。已有官方配置会原样保留。
@@ -79,6 +121,24 @@
       </section>
       <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
     </main>
+    <dialog id="preview-dialog" aria-labelledby="preview-title">
+      <div class="preview-heading">
+        <h2 id="preview-title">配置预览</h2>
+        <button id="close-preview" class="text-button" type="button">
+          关闭
+        </button>
+      </div>
+      <p id="preview-path" class="hint"></p>
+      <p id="preview-status" class="hint"></p>
+      <pre
+        id="preview-content"
+        tabindex="0"
+        aria-label="合并后的脱敏配置"
+      ></pre>
+      <p class="hint">
+        Key、环境变量、启动命令和请求头已隐藏，注释仅在预览中省略。预览不写文件，应用时会重新读取并合并最新配置。脱敏内容仅供查看。
+      </p>
+    </dialog>
     <footer>
       <span>Pty-Codex-Relay <small>1.0.0</small></span
       ><span>Windows · macOS</span>

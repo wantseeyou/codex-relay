@@ -77,6 +77,7 @@ function renderSelection() {
         ? "。标有“支持图片”的模型可启用内置图片工具。"
         : "。内置图片工具需要支持图片输入的模型。")
     : "请至少选择一个模型。";
+  renderAdvanced();
 }
 
 // 在主界面直接显示模型复选框，能力仅作为说明。
@@ -96,8 +97,13 @@ function renderModels() {
     const copy = document.createElement("span");
     copy.className = "model-copy";
     const name = document.createElement("span");
-    name.textContent = model.id;
+    name.textContent = model.displayName || model.id;
     copy.append(name);
+    const metadata = document.createElement("small");
+    metadata.textContent = model.officialMetadata
+      ? model.id + " · 官方窗口 " + model.contextWindow.toLocaleString()
+      : model.id + " · 官方目录未收录，窗口不指定";
+    copy.append(metadata);
     if (model.imageInput || !model.imageCapabilityKnown) {
       const capability = document.createElement("small");
       capability.textContent = model.imageInput ? "支持图片" : "图片能力待确认";
@@ -114,6 +120,88 @@ function renderProfile() {
   const company = $("profile").value === "company";
   $("company-settings").hidden = !company;
   $("official-hint").hidden = company;
+}
+
+// 为高级模型选项显示接口实际可用的模型，并提示失效的历史选择。
+function renderModelOptions(id, label, selected) {
+  const select = $(id);
+  select.replaceChildren(new Option(label, ""));
+  settings.models.forEach((model) => {
+    select.append(new Option(model.displayName || model.id, model.id));
+  });
+  if (selected && !settings.models.some((model) => model.id === selected)) {
+    select.append(new Option(selected + "（已不可用）", selected));
+  }
+  select.value = selected || "";
+}
+
+// 展示默认收起的高级选项，推理等级仅来自该模型的官方目录。
+function renderAdvanced() {
+  const advanced = settings.advanced;
+  renderModelOptions(
+    "subagent-model",
+    "跟随主模型（默认）",
+    advanced.subagentModel,
+  );
+  renderModelOptions(
+    "auto-review-model",
+    "主模型自己审批（默认）",
+    advanced.autoReviewModel,
+  );
+  const selected = settings.models.filter((model) => model.selected);
+  const mainId = selected.some((model) => model.id === settings.defaultModel)
+    ? settings.defaultModel
+    : selected[0]?.id;
+  const model = settings.models.find(
+    (model) => model.id === (advanced.subagentModel || mainId),
+  );
+  const reasoning = $("subagent-reasoning");
+  reasoning.replaceChildren(new Option("使用默认等级", ""));
+  (model?.reasoningLevels || []).forEach((level) =>
+    reasoning.append(new Option(level, level)),
+  );
+  if (
+    advanced.subagentReasoning &&
+    !model?.reasoningLevels.includes(advanced.subagentReasoning)
+  ) {
+    reasoning.append(
+      new Option(
+        advanced.subagentReasoning + "（当前模型不支持）",
+        advanced.subagentReasoning,
+      ),
+    );
+  }
+  reasoning.value = advanced.subagentReasoning || "";
+  $("max-threads").value = advanced.maxThreads ?? "";
+  $("remote-compaction").checked = advanced.remoteCompaction;
+}
+
+// 从当前界面提取统一的预览或应用参数。
+function configSelection() {
+  if (!verified) throw new Error("请先验证 API Key");
+  const profile = $("profile").value;
+  const modelIds = settings.models
+    .filter((model) => model.selected)
+    .map((model) => model.id);
+  if (profile === "company" && !modelIds.length)
+    throw new Error("请至少选择一个模型");
+  const advanced = settings.advanced;
+  if (profile === "company") {
+    if (
+      advanced.maxThreads !== null &&
+      (!Number.isInteger(advanced.maxThreads) ||
+        advanced.maxThreads < 1 ||
+        advanced.maxThreads > 4294967295)
+    )
+      throw new Error("子代理并发上限必须是正整数，或留空使用默认值");
+    if (
+      [advanced.subagentModel, advanced.autoReviewModel].some(
+        (id) => id && !modelIds.includes(id),
+      )
+    )
+      throw new Error("请在模型列表中勾选高级选项使用的模型");
+  }
+  return { profile, modelIds, advanced };
 }
 
 // 每次进入配置页前验证 Key，仅成功后保存并开放下一步。
@@ -178,16 +266,29 @@ $("profile").addEventListener("change", () => {
   renderProfile();
   message("已选择" + labels[$("profile").value] + "，点击应用后生效");
 });
+$("subagent-model").addEventListener("change", () => {
+  settings.advanced.subagentModel = $("subagent-model").value || null;
+  settings.advanced.subagentReasoning = null;
+  renderAdvanced();
+});
+$("subagent-reasoning").addEventListener("change", () => {
+  settings.advanced.subagentReasoning = $("subagent-reasoning").value || null;
+});
+$("auto-review-model").addEventListener("change", () => {
+  settings.advanced.autoReviewModel = $("auto-review-model").value || null;
+});
+$("max-threads").addEventListener("input", () => {
+  settings.advanced.maxThreads =
+    $("max-threads").value === "" ? null : Number($("max-threads").value);
+});
+$("remote-compaction").addEventListener("change", () => {
+  settings.advanced.remoteCompaction = $("remote-compaction").checked;
+});
 $("apply").addEventListener("click", () =>
   perform(async () => {
-    if (!verified) throw new Error("请先验证 API Key");
-    const profile = $("profile").value;
-    const modelIds = settings.models
-      .filter((model) => model.selected)
-      .map((model) => model.id);
-    if (profile === "company" && !modelIds.length)
-      throw new Error("请至少选择一个模型");
-    const view = await invoke("apply_config", { profile, modelIds });
+    const selection = configSelection();
+    const { profile } = selection;
+    const view = await invoke("apply_config", selection);
     if (profile === "company") {
       settings = view.settings;
       renderModels();
@@ -196,6 +297,23 @@ $("apply").addEventListener("click", () =>
     message("已应用" + labels[profile] + "，重启 Codex 后生效", "success");
   }, "正在应用配置…"),
 );
+$("preview").addEventListener("click", () =>
+  perform(async () => {
+    const preview = await invoke("preview_config", configSelection());
+    $("preview-path").textContent = preview.configPath;
+    $("preview-status").textContent = preview.changed
+      ? "以下是按当前选择合并后的配置，其他设置保留。"
+      : "当前配置无需修改。";
+    $("preview-content").textContent = preview.content || "（空配置）";
+    $("preview-dialog").showModal();
+    message("预览已生成，配置尚未写入");
+  }, "正在读取最新配置并生成预览…"),
+);
+$("close-preview").addEventListener("click", () => $("preview-dialog").close());
+$("preview-dialog").addEventListener("close", () => {
+  $("preview-content").textContent = "";
+  $("preview").focus();
+});
 $("restart").addEventListener("click", () =>
   perform(async () => {
     if (!verified) throw new Error("请先验证 API Key");
