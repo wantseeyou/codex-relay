@@ -187,6 +187,13 @@ fn managed_source(provider: Option<&str>, target: &str) -> bool {
         && (target == PROVIDER || provider != "openai")
 }
 
+// 找到 JSON 正文结束位置，行尾空白也是原生读取器支持的合法偏移。
+fn header_boundary(head: &[u8]) -> usize {
+    head.iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(0, |index| index + 1)
+}
+
 // 按分叉依赖计算最终首行；补空格避免缩短文件导致历史偏移失效。
 fn rewrite_head(
     index: usize,
@@ -228,7 +235,7 @@ fn rewrite_head(
             .get("end_byte_offset")
             .and_then(Value::as_u64)
             .ok_or("会话分叉缺少有效字节位置")?;
-        if offset != 0 && offset < old_len {
+        if offset != 0 && offset < header_boundary(&rollouts[parent].head) as u64 {
             return Err("会话分叉字节位置不完整，已停止迁移".into());
         }
         let delta = parent_head.len() as u64 - old_len;
@@ -240,10 +247,11 @@ fn rewrite_head(
     }
     let head = if changed {
         let mut bytes = serde_json::to_vec(&meta).map_err(|_| "无法生成会话元数据")?;
-        if bytes.len() < rollout.head.len() {
-            bytes.resize(rollout.head.len() - 1, b' ');
+        let boundary = header_boundary(&rollout.head);
+        if bytes.len() < boundary {
+            bytes.resize(boundary, b' ');
         }
-        bytes.push(b'\n');
+        bytes.extend_from_slice(&rollout.head[boundary..]);
         bytes
     } else {
         rollout.head.clone()
@@ -443,13 +451,8 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 impl Migration {
-    // 关闭客户端后规划文件和数据库的完整变更，写入前保留可恢复记录。
-    pub fn prepare(
-        data_dir: &Path,
-        home: &Path,
-        sqlite_home: &Path,
-        target: &str,
-    ) -> Result<Self, String> {
+    // 为配置文件或会话变更建立可恢复事务，不扫描任何历史。
+    pub fn new(data_dir: &Path) -> Result<Self, String> {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| "系统时间错误")?
@@ -467,7 +470,7 @@ impl Migration {
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
                 .map_err(|_| "无法保护会话备份")?;
         }
-        let mut migration = Self {
+        Ok(Self {
             directory,
             staging: Some(staging),
             session_count: 0,
@@ -476,7 +479,17 @@ impl Migration {
                 ..Journal::default()
             },
             connections: Vec::new(),
-        };
+        })
+    }
+
+    // 关闭客户端后规划文件和数据库的完整变更，写入前保留可恢复记录。
+    pub fn prepare(
+        data_dir: &Path,
+        home: &Path,
+        sqlite_home: &Path,
+        target: &str,
+    ) -> Result<Self, String> {
+        let mut migration = Self::new(data_dir)?;
         let mut paths = Vec::new();
         collect(&home.join("sessions"), &mut paths, true)?;
         collect(&home.join("archived_sessions"), &mut paths, true)?;
@@ -545,7 +558,10 @@ impl Migration {
             }
             let delta = (head.len() - rollout.head.len()) as i64;
             if delta > 0 {
-                offsets.insert(rollout.id.clone(), (rollout.head.len() as i64, delta));
+                offsets.insert(
+                    rollout.id.clone(),
+                    (header_boundary(&rollout.head) as i64, delta),
+                );
             }
             let before_read = digest(&rollout.path)?;
             let mut input = reader(&rollout.path)?;
@@ -628,7 +644,8 @@ impl Migration {
             let db = open_db(&path)?;
             let relevant = !columns(&db, "threads")?.is_empty()
                 || !columns(&db, "local_thread_catalog")?.is_empty()
-                || !columns(&db, "thread_history_projection_state")?.is_empty();
+                || !columns(&db, "thread_history_projection_state")?.is_empty()
+                || !columns(&db, "thread_turns")?.is_empty();
             if !relevant {
                 continue;
             }
@@ -695,12 +712,15 @@ impl Migration {
                         if before.is_null() || before.as_i64() == Some(0) {
                             return Ok(before.clone());
                         }
-                        let (old_len, delta) =
+                        let (boundary, delta) =
                             offsets.get(id).ok_or("历史位置没有对应的会话文件")?;
                         let offset = before
                             .as_i64()
-                            .filter(|n| n >= old_len)
-                            .ok_or("历史索引字节位置不完整，已停止迁移")?;
+                            .filter(|n| n >= boundary)
+                            .ok_or_else(|| format!(
+                                "历史索引字节位置无效，已停止迁移。数据库：{}；字段：{table}.{column}；rollout：{id}；当前位置：{before}；最小有效位置：{boundary}",
+                                path.display()
+                            ))?;
                         Ok(json!(offset
                             .checked_add(*delta)
                             .ok_or("历史索引字节位置超出范围")?))
@@ -801,9 +821,9 @@ impl Migration {
         if let Err(error) = result {
             self.journal.state = "prepared".into();
             return match rollback(&self.directory, &mut self.journal) {
-                Ok(()) => Err(format!("{error}；本次改动已恢复，客户端保持关闭")),
+                Ok(()) => Err(format!("{error}；本次改动已恢复")),
                 Err(recovery) => Err(format!(
-                    "{error}；恢复未完成：{recovery}。备份：{}；请保持 Codex 关闭并重新点击应用",
+                    "{error}；恢复未完成：{recovery}。备份：{}；请保持 Codex 关闭并点击“处理会话”恢复",
                     self.directory.display()
                 )),
             };
@@ -848,7 +868,7 @@ fn rollback(directory: &Path, journal: &mut Journal) -> Result<(), String> {
     )
 }
 
-// 下一次应用先恢复上次未完成的操作；必须在客户端退出后调用。
+// 处理会话时先恢复上次未完成的操作；必须在客户端退出后调用。
 pub fn recover(data_dir: &Path) -> Result<(), String> {
     let root = data_dir.join("session-backups");
     if !root.exists() {

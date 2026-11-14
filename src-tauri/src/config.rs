@@ -1,5 +1,6 @@
 use crate::{
     models::{self, Model},
+    operation::Progress,
     restart::Client,
     sessions,
 };
@@ -107,7 +108,7 @@ pub struct View {
 pub struct ApplyResult {
     /// 应用后的真实配置与保存设置。
     pub view: View,
-    /// 会话迁移及客户端启动结果。
+    /// 本次配置保存的结果说明。
     pub message: String,
 }
 
@@ -128,7 +129,7 @@ pub struct Preview {
     pub content: String,
     /// 本次操作是否会改变当前配置。
     pub changed: bool,
-    /// 将要执行的会话迁移方向。
+    /// 应用配置与会话处理的操作边界。
     pub sessions: String,
 }
 
@@ -552,7 +553,7 @@ impl Store {
         saved.settings = validated(saved.settings, false)?;
         if sessions::has_pending(&self.data_dir)? {
             let recovery =
-                "检测到未完成的会话迁移。本次验证暂不写入设置，点击应用后先恢复上次操作。";
+                "检测到未完成的会话迁移。本次验证暂不写入设置，点击“处理会话”后先恢复上次操作。";
             warning = Some(
                 warning.map_or_else(|| recovery.to_string(), |text| format!("{text} {recovery}")),
             );
@@ -743,59 +744,109 @@ impl Store {
             config_path: self.config_path.to_string_lossy().into(),
             content: toml_edit::ser::to_string_pretty(&doc).map_err(|_| "无法生成脱敏预览")?,
             changed: prepared.original.as_deref() != Some(prepared.content.as_str()),
-            sessions: if profile == "company" {
-                "应用时关闭 Codex，将本机 openai / custom 历史切换为公司会话，然后重新打开。"
-            } else {
-                "应用时关闭 Codex，将本机公司 / custom 历史切换为 openai 会话，然后重新打开。"
-            }
-            .into(),
+            sessions: "应用只保存配置；不会关闭或重启 Codex，也不会修改会话。需要切换历史归属时，请单独使用“处理会话”。".into(),
         })
     }
 
-    // 与应用共用跨进程锁；未完成迁移必须先通过应用流程恢复。
-    pub fn restart_only(&self) -> Result<String, String> {
+    // 仅重启客户端，既不应用配置也不迁移会话。
+    pub fn restart_only(&self, progress: &mut Progress) -> Result<String, String> {
+        progress.step(0, "检查客户端和未完成的操作");
         let _lock = self.lock()?;
         if sessions::has_pending(&self.data_dir)? {
-            return Err("存在未完成的会话迁移，请点击应用以恢复后再启动 Codex".into());
+            return Err("存在未完成的文件或会话变更，请先点击“处理会话”恢复，再重启 Codex".into());
         }
-        crate::restart::restart()
+        let client = Client::discover()?;
+        progress.step(1, "等待 Codex 正常退出");
+        client.stop()?;
+        progress.step(2, "从原路径打开 Codex 并确认运行状态");
+        client.start()?;
+        Ok("Codex 已重新打开；配置和会话未修改".into())
     }
 
-    // 验证输入后关闭客户端，恢复未完成操作，再应用配置和会话并启动。
-    pub fn apply_and_restart(
+    // 只保存配置文件，使用独立文件事务，不关闭客户端或扫描历史。
+    pub fn apply_only(
         &self,
         profile: &str,
         settings: Settings,
+        progress: &mut Progress,
     ) -> Result<ApplyResult, String> {
-        let message = {
+        progress.step(0, "重新读取最新配置并验证模型选择");
+        let backup = {
             let _lock = self.lock()?;
-            self.prepare(profile, settings.clone())?;
-            let client = Client::discover()?;
-            client.stop()?;
-            client.ensure_no_session_writers()?;
-            let writer_guard = sessions::lock_idle_home(&self.codex_home)?;
-            sessions::recover(&self.data_dir)?;
-            let (count, backup) = self.apply_stopped(profile, settings)?;
-            drop(writer_guard);
-            let summary = format!(
-                "配置已应用，已迁移 {count} 个会话文件。备份：{}。",
-                backup.display()
-            );
-            match client.start() {
-                Ok(()) => format!("{summary} Codex 已重新打开"),
-                Err(error) => format!("{summary} {error}；无需再次应用配置"),
+            if sessions::has_pending(&self.data_dir)? {
+                return Err(
+                    "存在未完成的文件或会话变更，请先点击“处理会话”恢复，再应用配置".into(),
+                );
             }
+            let prepared = self.prepare(profile, settings)?;
+            progress.step(1, "备份原配置并准备模型目录和设置");
+            let mut transaction = sessions::Migration::new(&self.data_dir)?;
+            if let Some((path, bytes)) = &prepared.catalog {
+                transaction.stage(path, bytes)?;
+            }
+            if let Some(text) = &prepared.original {
+                let initial_backup = self.data_dir.join("original-config.toml");
+                if !initial_backup.exists() {
+                    transaction.stage(&initial_backup, text.as_bytes())?;
+                }
+                transaction.stage(&self.data_dir.join("previous-config.toml"), text.as_bytes())?;
+            }
+            transaction.stage(
+                &self.data_dir.join("settings.json"),
+                &serde_json::to_vec_pretty(&prepared.saved).map_err(|_| "无法保存设置")?,
+            )?;
+            if prepared.original.as_deref() != Some(prepared.content.as_str()) {
+                transaction.stage(&self.config_path, prepared.content.as_bytes())?;
+            }
+            progress.step(2, "检查外部修改后提交配置；失败时恢复本次变更");
+            if read_optional(&self.config_path)? != prepared.original {
+                return Err("配置被其他程序修改，请重新应用".into());
+            }
+            transaction.commit()?.1
         };
+        progress.step(3, "读取已保存的配置状态");
         Ok(ApplyResult {
-            view: self.view()?,
-            message,
+            view: self
+                .view()
+                .map_err(|error| format!("配置已保存，但读取结果失败：{error}"))?,
+            message: format!(
+                "配置已应用，重启 Codex 后使用新配置。会话未修改。备份：{}",
+                backup.display()
+            ),
         })
     }
 
-    // 仅在客户端退出且持有配置锁时执行，文件与数据库共用恢复日志。
-    fn apply_stopped(&self, profile: &str, settings: Settings) -> Result<(usize, PathBuf), String> {
-        let prepared = self.prepare(profile, settings)?;
-        let doc = parse(prepared.original.as_deref().unwrap_or_default())?;
+    // 独立关闭客户端并切换历史归属，完成后保持关闭，不应用模型设置。
+    pub fn migrate_only(
+        &self,
+        profile: &str,
+        verified_key: &str,
+        progress: &mut Progress,
+    ) -> Result<String, String> {
+        progress.step(0, "检查会话目标归属与操作锁");
+        let target = match profile {
+            "company" => PROVIDER,
+            "official" => "openai",
+            _ => return Err("会话目标只能是公司配置或官方配置".into()),
+        };
+        let _lock = self.lock()?;
+        let client = Client::discover()?;
+        progress.step(1, "等待 Codex 正常退出；完成后不会自动打开");
+        client.stop()?;
+        progress.step(2, "检查其他写入进程并取得会话写锁");
+        client.ensure_no_session_writers()?;
+        let _writer_guard = sessions::lock_idle_home(&self.codex_home)?;
+        if sessions::has_pending(&self.data_dir)? {
+            progress.step(3, "按备份恢复上次未完成的变更");
+            sessions::recover(&self.data_dir)?;
+            let mut saved = self.load()?;
+            saved.settings.api_key = verified_key.into();
+            self.persist(&saved)?;
+        } else {
+            progress.skip(3, "没有未完成的变更，无需恢复");
+        }
+        progress.step(4, "读取活动和归档历史，备份文件并校验索引");
+        let doc = parse(&read_optional(&self.config_path)?.unwrap_or_default())?;
         let sqlite_home = doc
             .get("sqlite_home")
             .and_then(Item::as_str)
@@ -809,36 +860,24 @@ impl Store {
         if !sqlite_home.is_absolute() {
             return Err("sqlite_home 必须使用绝对路径才能迁移会话，客户端保持关闭".into());
         }
-        let mut migration = sessions::Migration::prepare(
-            &self.data_dir,
-            &self.codex_home,
-            &sqlite_home,
+        let migration =
+            sessions::Migration::prepare(&self.data_dir, &self.codex_home, &sqlite_home, target)?;
+        progress.step(
+            5,
+            &format!(
+                "提交 {} 个会话文件及对应索引；失败时恢复本次变更",
+                migration.session_count
+            ),
+        );
+        let (count, backup) = migration.commit()?;
+        Ok(format!(
+            "已将 {count} 个会话文件处理为{}。Codex 保持关闭，可点击“重启 Codex”打开。备份：{}",
             if profile == "company" {
-                PROVIDER
+                "公司会话"
             } else {
-                "openai"
+                "官方会话"
             },
-        )?;
-        if let Some((path, bytes)) = &prepared.catalog {
-            migration.stage(path, bytes)?;
-        }
-        if let Some(text) = &prepared.original {
-            let initial_backup = self.data_dir.join("original-config.toml");
-            if !initial_backup.exists() {
-                migration.stage(&initial_backup, text.as_bytes())?;
-            }
-            migration.stage(&self.data_dir.join("previous-config.toml"), text.as_bytes())?;
-        }
-        migration.stage(
-            &self.data_dir.join("settings.json"),
-            &serde_json::to_vec_pretty(&prepared.saved).map_err(|_| "无法保存设置")?,
-        )?;
-        if prepared.original.as_deref() != Some(prepared.content.as_str()) {
-            migration.stage(&self.config_path, prepared.content.as_bytes())?;
-        }
-        if read_optional(&self.config_path)? != prepared.original {
-            return Err("配置被其他程序修改，请重新应用；客户端保持关闭".into());
-        }
-        migration.commit()
+            backup.display()
+        ))
     }
 }

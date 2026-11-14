@@ -230,11 +230,3 @@ impl Client {
         Err("不支持的平台".into())
     }
 }
-
-// 退出和启动复用同一个客户端身份，避免需要点击两次。
-pub fn restart() -> Result<String, String> {
-    let client = Client::discover()?;
-    client.stop()?;
-    client.start()?;
-    Ok("Codex 已重新打开".into())
-}

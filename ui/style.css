@@ -319,6 +319,123 @@ summary {
   gap: 10px;
   margin-top: 18px;
 }
+#apply {
+  grid-column: 1 / -1;
+}
+#sessions-dialog {
+  max-width: 450px;
+}
+#sessions-dialog .field-label {
+  margin-top: 18px;
+}
+#sessions-hint {
+  margin-top: 12px;
+}
+#operation-dialog {
+  max-width: 560px;
+}
+#operation-message {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+#operation-message[data-tone="success"] {
+  color: var(--green);
+}
+#operation-message[data-tone="failed"],
+#operation-log-warning {
+  color: var(--error);
+}
+#operation-log-warning {
+  margin-bottom: 12px;
+}
+#operation-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  accent-color: var(--green);
+  background: var(--line);
+  margin-bottom: 9px;
+}
+#operation-progress::-webkit-progress-bar {
+  background: var(--line);
+}
+#operation-progress::-webkit-progress-value {
+  background: var(--green);
+}
+#operation-progress::-moz-progress-bar {
+  background: var(--green);
+}
+#operation-dialog[data-state="failed"] #operation-progress {
+  accent-color: var(--error);
+}
+#operation-dialog[data-state="failed"] #operation-progress::-webkit-progress-value {
+  background: var(--error);
+}
+#operation-dialog[data-state="failed"] #operation-progress::-moz-progress-bar {
+  background: var(--error);
+}
+#operation-steps {
+  padding-left: 23px;
+  margin: 18px 0;
+}
+#operation-steps li {
+  padding: 0 0 14px 4px;
+  font-size: 13px;
+}
+#operation-steps li:last-child {
+  padding-bottom: 0;
+}
+#operation-steps li::marker {
+  color: var(--muted);
+  font-size: 12px;
+}
+.step-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.step-heading span {
+  overflow-wrap: anywhere;
+}
+.step-heading small {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+[data-status="success"] .step-heading small {
+  color: var(--green);
+}
+[data-status="failed"] .step-heading small {
+  color: var(--error);
+}
+[data-status="running"] .step-heading small {
+  color: var(--ink);
+}
+.step-detail {
+  margin-top: 5px;
+  white-space: pre-wrap;
+}
+#operation-details {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+#operation-details summary {
+  min-height: 30px;
+}
+#operation-log-path {
+  display: block;
+  margin: 5px 0 8px;
+  font-size: 11px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 #feedback {
   font-size: 12px;
   line-height: 1.7;

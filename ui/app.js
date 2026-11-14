@@ -10,6 +10,17 @@ let settings = { baseUrl: "", apiKey: "", models: [], defaultModel: "" };
 let busy = false;
 let ready = false;
 let verified = false;
+let currentProfile = "unconfigured";
+let operation = null;
+let operationTrigger = null;
+let operationId = 0;
+const stepLabels = {
+  pending: "待处理",
+  running: "处理中",
+  success: "已完成",
+  failed: "失败",
+  skipped: "未执行",
+};
 
 // 统一显示操作结果，文本不作为 HTML 插入。
 function message(text, tone = "") {
@@ -31,6 +42,9 @@ function renderAccess() {
     element.disabled =
       busy || !ready || (!verified && $("home-screen").contains(element));
   });
+  $("start-sessions").disabled =
+    busy || !ready || !verified || !$("session-profile").value;
+  $("close-operation").disabled = busy;
 }
 
 // 执行单个操作并展示明确的失败原因。
@@ -52,8 +66,148 @@ async function perform(action, pending) {
   }
 }
 
+// 显示本机回传的有序步骤及完成比例，诊断文本仅作为文本插入。
+function renderOperation() {
+  $("operation-title").textContent = operation.title;
+  $("operation-message").textContent = operation.message;
+  $("operation-message").dataset.tone = operation.state;
+  $("operation-progress").value = operation.percent;
+  $("operation-percent").textContent =
+    operation.percent + "% · " +
+    (operation.incomplete
+      ? "本机已返回完成，部分步骤结果未回传"
+      : "按已完成步骤计算，非预计耗时");
+  $("operation-steps").replaceChildren(...operation.steps.map((step) => {
+    const row = document.createElement("li");
+    const unknown = operation.incomplete &&
+      (step.status === "pending" || step.status === "running");
+    row.dataset.status = unknown ? "unknown" : step.status;
+    const heading = document.createElement("div");
+    heading.className = "step-heading";
+    const label = document.createElement("span");
+    label.textContent = step.label;
+    const status = document.createElement("small");
+    status.textContent = unknown ? "未回传结果" : stepLabels[step.status];
+    heading.append(label, status);
+    const detail = document.createElement("p");
+    detail.className = "hint step-detail";
+    detail.textContent = unknown
+      ? "本机已确认操作完成，此步骤的最终状态未回传。"
+      : step.detail;
+    detail.hidden = !detail.textContent;
+    row.append(heading, detail);
+    return row;
+  }));
+  $("operation-log-path").textContent = operation.logPath ||
+    (operation.state === "running"
+      ? "正在等待本机提供诊断文件路径。"
+      : "未获取到本机诊断文件路径。");
+  $("operation-log-warning").textContent = operation.logWarning
+    ? "诊断记录提示：" + operation.logWarning : "";
+  $("operation-log-warning").hidden = !operation.logWarning;
+  $("operation-dialog").dataset.state = operation.state;
+}
+
+// 在进度缺失或调用失败时结束弹层，不推测尚未回传的步骤结果。
+function finishOperation(state, text, receivedProgress) {
+  if (state === "failed") {
+    let failed = false;
+    operation.steps = operation.steps.map((step) => {
+      if (step.status === "failed") failed = true;
+      if (step.status === "running") {
+        failed = true;
+        return { ...step, status: "failed", detail: text };
+      }
+      return step.status === "pending"
+        ? { ...step, status: "skipped", detail: "操作已停止，此步骤未执行。" }
+        : step;
+    });
+    if (!failed) operation.steps.push({
+      label: "接收本机结果",
+      status: "failed",
+      detail: text,
+    });
+  } else if (!receivedProgress) {
+    operation.steps = [{
+      label: "确认本机结果",
+      status: "success",
+      detail: "本机已返回完成，未回传逐步进度。",
+    }];
+    operation.percent = 100;
+  } else {
+    operation.incomplete = operation.steps.some((step) =>
+      step.status === "pending" || step.status === "running");
+  }
+  operation.state = state;
+  operation.message = text;
+  renderOperation();
+}
+
+// 为独立操作接入进度通道，并在本机调用结束后解锁关闭按钮。
+async function runOperation(title, command, args = {}, onComplete) {
+  if (busy) return;
+  operationTrigger = document.activeElement;
+  busy = true;
+  operation = {
+    title,
+    state: "running",
+    percent: 0,
+    steps: [{ label: "连接本机操作", status: "running", detail: "正在等待本机进度…" }],
+    message: "正在开始处理，请保持本窗口打开。",
+    logPath: "",
+    logWarning: null,
+  };
+  let receivedProgress = false;
+  const currentOperationId = ++operationId;
+  let settled = false;
+  let invocationFailed = false;
+  $("operation-details").open = false;
+  renderOperation();
+  renderAccess();
+  $("operation-dialog").setAttribute("aria-busy", "true");
+  $("operation-dialog").showModal();
+  $("operation-title").focus();
+  message(title + "，请稍候…");
+  try {
+    if (!window.__TAURI__?.core?.Channel)
+      throw new Error("无法建立本机进度通道，请重新打开桌面应用后重试");
+    const channel = new window.__TAURI__.core.Channel();
+    channel.onmessage = (snapshot) => {
+      if (currentOperationId !== operationId ||
+          (settled && (snapshot.state === "running" ||
+            (invocationFailed && snapshot.state !== "failed")))) return;
+      receivedProgress = true;
+      operation = snapshot;
+      renderOperation();
+      if (settled) {
+        message(snapshot.message, snapshot.state === "failed" ? "error" : "success");
+        if (snapshot.state === "failed") $("operation-details").open = true;
+      }
+    };
+    const result = await invoke(command, { ...args, onProgress: channel });
+    settled = true;
+    if (onComplete) onComplete(result);
+    const text = (typeof result === "string" ? result : result.message) || "操作完成";
+    if (operation.state === "running") finishOperation("success", text, receivedProgress);
+    message(operation.message, operation.state === "failed" ? "error" : "success");
+  } catch (error) {
+    settled = true;
+    invocationFailed = true;
+    const text = typeof error === "string" ? error : error.message || "操作失败";
+    finishOperation("failed", text, receivedProgress);
+    message(text, "error");
+    $("operation-details").open = true;
+  } finally {
+    busy = false;
+    renderAccess();
+    $("operation-dialog").setAttribute("aria-busy", "false");
+    $("close-operation").focus();
+  }
+}
+
 // 显示实际配置状态，不将下拉选择当作已经应用。
 function renderCurrent(view) {
+  currentProfile = view.current;
   $("current-label").textContent =
     "当前：" + (labels[view.current] || "其他配置");
   $("current-label").title =
@@ -302,20 +456,21 @@ $("max-threads").addEventListener("input", () => {
 $("remote-compaction").addEventListener("change", () => {
   settings.advanced.remoteCompaction = $("remote-compaction").checked;
 });
-$("apply").addEventListener("click", () =>
-  perform(async () => {
+$("apply").addEventListener("click", () => {
+  if (busy) return;
+  try {
     const selection = configSelection();
-    const { profile } = selection;
-    const result = await invoke("apply_config", selection);
-    const view = result.view;
-    if (profile === "company") {
-      settings = view.settings;
-      renderModels();
-    }
-    renderCurrent(view);
-    message(result.message, "success");
-  }, "正在关闭 Codex、备份并切换配置和会话，完成后将自动重新打开…"),
-);
+    runOperation("应用配置", "apply_config", selection, (result) => {
+      if (selection.profile === "company") {
+        settings = result.view.settings;
+        renderModels();
+      }
+      renderCurrent(result.view);
+    });
+  } catch (error) {
+    message(error.message || "无法应用配置", "error");
+  }
+});
 $("preview").addEventListener("click", () =>
   perform(async () => {
     const preview = await invoke("preview_config", configSelection());
@@ -323,7 +478,6 @@ $("preview").addEventListener("click", () =>
     $("preview-status").textContent = preview.changed
       ? "以下是按当前选择合并后的配置，其他设置保留。"
       : "当前配置无需修改。";
-    $("preview-status").textContent += " " + preview.sessions;
     $("preview-content").textContent = preview.content || "（空配置）";
     $("preview-dialog").showModal();
     message("预览已生成，配置尚未写入");
@@ -334,10 +488,36 @@ $("preview-dialog").addEventListener("close", () => {
   $("preview-content").textContent = "";
   $("preview").focus();
 });
-$("restart").addEventListener("click", () =>
-  perform(async () => {
-    if (!verified) throw new Error("请先验证 API Key");
-    message(await invoke("restart_codex"), "success");
-  }, "正在等待 Codex 正常退出…"),
-);
+$("restart").addEventListener("click", () => {
+  if (!verified) return;
+  runOperation("重启 Codex", "restart_codex");
+});
+$("sessions").addEventListener("click", () => {
+  if (busy || !verified) return;
+  $("session-profile").value =
+    currentProfile === "company" || currentProfile === "official" ? currentProfile : "";
+  $("session-current").textContent =
+    "当前已应用：" + (labels[currentProfile] || "其他配置") + "。" +
+    (currentProfile === "company" || currentProfile === "official"
+      ? "会话归属默认跟随此配置，可单独修改。"
+      : "请单独选择本次会话归属。");
+  renderAccess();
+  $("sessions-dialog").showModal();
+});
+$("session-profile").addEventListener("change", renderAccess);
+$("close-sessions").addEventListener("click", () => $("sessions-dialog").close());
+$("sessions-dialog").addEventListener("close", () => $("sessions").focus());
+$("start-sessions").addEventListener("click", () => {
+  const profile = $("session-profile").value;
+  if (busy || !verified || (profile !== "company" && profile !== "official")) return;
+  $("sessions-dialog").close();
+  runOperation("处理会话", "migrate_sessions", { profile });
+});
+$("operation-dialog").addEventListener("cancel", (event) => {
+  if (busy) event.preventDefault();
+});
+$("close-operation").addEventListener("click", () => {
+  if (!busy) $("operation-dialog").close();
+});
+$("operation-dialog").addEventListener("close", () => operationTrigger?.focus());
 perform(load, "正在读取配置…");

@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
 mod models;
+mod operation;
 mod restart;
 mod sessions;
 use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
+use operation::{Progress, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};
+use tauri::ipc::Channel;
 use tauri::Manager;
 
 #[derive(Default)]
@@ -100,6 +103,7 @@ async fn apply_config(
     default_model: String,
     default_reasoning: Option<String>,
     advanced: Advanced,
+    on_progress: Channel<Snapshot>,
 ) -> Result<ApplyResult, String> {
     let mut verified = session.settings.lock().await;
     let settings = selected_settings(
@@ -111,30 +115,89 @@ async fn apply_config(
         advanced,
     )?;
     let store = store.inner().clone();
-    let result =
-        tauri::async_runtime::spawn_blocking(move || store.apply_and_restart(&profile, settings))
-            .await
-            .map_err(|_| {
-                "应用任务异常终止；请保持 Codex 关闭，重新打开工具后再次应用以恢复".to_string()
-            })??;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut progress = Progress::new(
+            &store.data_dir,
+            "应用配置",
+            &["检查配置", "准备备份", "保存配置", "确认结果"],
+            on_progress,
+        )?;
+        let result = store.apply_only(&profile, settings, &mut progress);
+        let message = result
+            .as_ref()
+            .map(|result| result.message.as_str())
+            .unwrap_or_default();
+        progress.finish(&result, message);
+        result
+    })
+    .await
+    .map_err(|_| {
+        "应用任务异常终止；请查看本机诊断文件。如有未完成变更，可通过“处理会话”恢复".to_string()
+    })??;
     *verified = Some(result.view.settings.clone());
     Ok(result)
 }
 
-// 等待客户端正常退出后重新启动。
+// 仅执行客户端退出和重新启动，逐步报告状态。
 #[tauri::command]
 async fn restart_codex(
     store: tauri::State<'_, Store>,
     session: tauri::State<'_, Session>,
+    on_progress: Channel<Snapshot>,
 ) -> Result<String, String> {
     let verified = session.settings.lock().await;
     if verified.is_none() {
         return Err("请先验证 API Key".into());
     }
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.restart_only())
-        .await
-        .map_err(|_| "重启任务异常终止".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut progress = Progress::new(
+            &store.data_dir,
+            "重启 Codex",
+            &["检查客户端", "关闭 Codex", "打开 Codex"],
+            on_progress,
+        )?;
+        let result = store.restart_only(&mut progress);
+        progress.finish(&result, result.as_deref().unwrap_or_default());
+        result
+    })
+    .await
+    .map_err(|_| "重启任务异常终止，请查看本机诊断文件".to_string())?
+}
+
+// 单独处理官方与公司会话归属，不应用界面中的模型选择。
+#[tauri::command]
+async fn migrate_sessions(
+    store: tauri::State<'_, Store>,
+    session: tauri::State<'_, Session>,
+    profile: String,
+    on_progress: Channel<Snapshot>,
+) -> Result<String, String> {
+    let verified = session.settings.lock().await;
+    let verified_key = verified.as_ref().ok_or("请先验证 API Key")?.api_key.clone();
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut progress = Progress::new(
+            &store.data_dir,
+            "处理会话",
+            &[
+                "检查目标归属",
+                "关闭 Codex",
+                "确认会话空闲",
+                "恢复未完成操作",
+                "备份并校验历史",
+                "保存会话和索引",
+            ],
+            on_progress,
+        )?;
+        let result = store.migrate_only(&profile, &verified_key, &mut progress);
+        progress.finish(&result, result.as_deref().unwrap_or_default());
+        result
+    })
+    .await
+    .map_err(|_| {
+        "会话处理异常终止；请保持 Codex 关闭，再次处理会话以恢复，并查看本机诊断文件".to_string()
+    })?
 }
 
 // 初始化用户目录并注册本机操作。
@@ -171,7 +234,8 @@ fn main() {
             verify_key,
             preview_config,
             apply_config,
-            restart_codex
+            restart_codex,
+            migrate_sessions
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {

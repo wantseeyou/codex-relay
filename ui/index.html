@@ -120,10 +120,11 @@
         <p id="official-hint" class="hint official-hint" hidden>
           使用 Codex 官方服务。已有官方配置会原样保留。
         </p>
-        <p class="hint">应用时会自动关闭 Codex，备份并将本机官方/公司会话切换到所选配置，再重新打开。请先结束正在运行的任务。</p>
+        <p class="hint">应用仅保存配置。重启使用已应用的配置；会话归属需单独处理。</p>
         <div class="actions">
-          <button id="apply" class="primary" type="button">应用并重启 Codex</button>
-          <button id="restart" type="button">仅重启</button>
+          <button id="apply" class="primary" type="button">应用配置</button>
+          <button id="restart" type="button">重启 Codex</button>
+          <button id="sessions" type="button">处理会话</button>
         </div>
       </section>
       <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
@@ -146,8 +147,41 @@
         Key、环境变量、启动命令和请求头已隐藏，注释仅在预览中省略。预览不写文件，应用时会重新读取并合并最新配置。脱敏内容仅供查看。
       </p>
     </dialog>
+    <dialog id="sessions-dialog" aria-labelledby="sessions-title" aria-describedby="sessions-hint">
+      <div class="preview-heading">
+        <h2 id="sessions-title">处理会话</h2>
+        <button id="close-sessions" class="text-button" type="button">取消</button>
+      </div>
+      <p id="session-current" class="hint"></p>
+      <label class="field-label" for="session-profile">本次会话归属</label>
+      <select id="session-profile">
+        <option value="">请选择会话归属</option>
+        <option value="company">公司配置</option>
+        <option value="official">官方配置</option>
+      </select>
+      <p id="sessions-hint" class="hint">
+        仅处理本机官方/公司会话，不应用页面中的配置、模型或高级选项。开始前会自动关闭 Codex，完成后保持关闭。请先结束正在运行的任务。
+      </p>
+      <button id="start-sessions" class="primary full" type="button">开始处理会话</button>
+    </dialog>
+    <dialog id="operation-dialog" aria-labelledby="operation-title" aria-describedby="operation-message">
+      <div class="preview-heading">
+        <h2 id="operation-title" tabindex="-1">正在处理</h2>
+        <button id="close-operation" class="text-button" type="button" disabled>关闭</button>
+      </div>
+      <p id="operation-message" role="status" aria-live="polite"></p>
+      <progress id="operation-progress" max="100" value="0" aria-label="已完成步骤比例"></progress>
+      <p id="operation-percent" class="hint"></p>
+      <ol id="operation-steps"></ol>
+      <p id="operation-log-warning" class="hint" hidden></p>
+      <details id="operation-details">
+        <summary>查看详情</summary>
+        <p class="hint">本机诊断文件</p>
+        <code id="operation-log-path"></code>
+      </details>
+    </dialog>
     <footer>
-      <span>Pty-Codex-Relay <small>1.0.1</small></span
+      <span>Pty-Codex-Relay <small>1.0.2</small></span
       ><span>Windows · macOS</span>
     </footer>
   </body>
