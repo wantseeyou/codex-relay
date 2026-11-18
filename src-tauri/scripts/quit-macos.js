@@ -9,7 +9,9 @@ function run(args) {
   if (action === "discover") return paths.find(path => running(path).length) || paths[0];
   const path = paths[0];
   if (action === "stop") {
-    running(path).forEach(app => { if (!app.terminate) throw Error("Client refused to quit"); });
+    const apps = running(path);
+    if (apps.length === 0) return "not_running";
+    apps.forEach(app => { if (!app.terminate) throw Error("Client refused to quit"); });
   }
   const deadline = Date.now() + 20000;
   while (true) {

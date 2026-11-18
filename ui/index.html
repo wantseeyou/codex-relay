@@ -68,17 +68,20 @@
         <p id="current-label" class="hint current"></p>
         <p id="verification-warning" class="hint" hidden></p>
         <div id="company-settings">
-          <div class="list-heading">
-            <span>选择模型</span><span id="model-count"></span>
-          </div>
-          <div id="model-list" class="models" aria-label="展示的模型"></div>
-          <p id="models-hint" class="hint model-hint"></p>
-          <div class="advanced-fields default-fields">
-            <label class="field-label" for="default-model">默认模型</label>
-            <select id="default-model"></select>
-            <label class="field-label" for="default-reasoning">默认思考强度</label>
-            <select id="default-reasoning"></select>
-          </div>
+          <details id="model-options">
+            <summary>模型设置<span id="model-count"></span></summary>
+            <div class="list-heading">
+              <span>选择模型</span>
+            </div>
+            <div id="model-list" class="models" aria-label="展示的模型"></div>
+            <p id="models-hint" class="hint model-hint"></p>
+            <div class="advanced-fields default-fields">
+              <label class="field-label" for="default-model">默认模型</label>
+              <select id="default-model"></select>
+              <label class="field-label" for="default-reasoning">默认思考强度</label>
+              <select id="default-reasoning"></select>
+            </div>
+          </details>
           <details id="advanced-options">
             <summary>高级选项</summary>
             <div class="advanced-fields">
@@ -106,6 +109,34 @@
               <p class="hint">
                 只选择审批使用的模型，不改变原有审批权限。模型需在上方勾选。
               </p>
+              <label class="field-label" for="model-truncation-token-limit"
+                >模型目录截断上限（tokens）</label
+              >
+              <input
+                id="model-truncation-token-limit"
+                type="number"
+                min="1"
+                max="4294967295"
+                step="1"
+                placeholder="10000（官方默认）"
+              />
+              <p class="hint">
+                独立设置模型目录的截断预算。默认 10000 tokens，可填写 20000 等更大数值。
+              </p>
+              <label class="field-label" for="tool-output-token-limit"
+                >工具输出上限（tokens）</label
+              >
+              <input
+                id="tool-output-token-limit"
+                type="number"
+                min="1"
+                max="4294967295"
+                step="1"
+                placeholder="留空不覆盖 Codex 默认值"
+              />
+              <p class="hint">
+                新用户默认 20000，清空则移除 tool_output_token_limit。Codex 运行时优先使用此值，模型目录文件保留单独的截断值。
+              </p>
               <label class="remote-option">
                 <input id="remote-compaction" type="checkbox" />
                 <span>启用远程压缩</span>
@@ -120,7 +151,7 @@
         <p id="official-hint" class="hint official-hint" hidden>
           使用 Codex 官方服务。已有官方配置会原样保留。
         </p>
-        <p class="hint">应用仅保存配置。重启使用已应用的配置；会话归属需单独处理。</p>
+        <p class="hint">应用仅保存配置。重启使用已应用的配置；会话归属需单独处理。请先结束任务，Windows 必要时会结束客户端残留进程。</p>
         <div class="actions">
           <button id="apply" class="primary" type="button">应用配置</button>
           <button id="restart" type="button">重启 Codex</button>
@@ -181,7 +212,7 @@
       </details>
     </dialog>
     <footer>
-      <span>Pty-Codex-Relay <small>1.0.2</small></span
+      <span>Pty-Codex-Relay <small>1.0.5</small></span
       ><span>Windows · macOS</span>
     </footer>
   </body>

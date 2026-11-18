@@ -4,6 +4,8 @@ mod models;
 mod operation;
 mod restart;
 mod sessions;
+#[cfg(test)]
+mod tests;
 use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
 use operation::{Progress, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};

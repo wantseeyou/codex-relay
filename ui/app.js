@@ -228,7 +228,7 @@ function renderSelection() {
   $("default-model").value = defaultModel;
   const model = selected.find(model => model.id === defaultModel);
   const reasoning = $("default-reasoning");
-  reasoning.replaceChildren(new Option("使用官方默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
+  reasoning.replaceChildren(new Option("使用模型默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
   (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level, level)));
   if (!model?.reasoningLevels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
   reasoning.value = settings.defaultReasoning || "";
@@ -244,7 +244,7 @@ function renderSelection() {
   renderAdvanced();
 }
 
-// 在主界面直接显示模型复选框，能力仅作为说明。
+// 在模型设置抽屉中生成模型复选框，能力仅作为说明。
 function renderModels() {
   const list = $("model-list");
   list.replaceChildren();
@@ -264,9 +264,9 @@ function renderModels() {
     name.textContent = model.displayName || model.id;
     copy.append(name);
     const metadata = document.createElement("small");
-    metadata.textContent = model.officialMetadata
-      ? model.id + " · 官方窗口 " + model.contextWindow.toLocaleString()
-      : model.id + " · 官方目录未收录，窗口不指定";
+    metadata.textContent = model.contextWindow
+      ? model.id + " · 上下文窗口 " + model.contextWindow.toLocaleString()
+      : model.id + " · 窗口未声明";
     copy.append(metadata);
     if (model.imageInput || !model.imageCapabilityKnown) {
       const capability = document.createElement("small");
@@ -299,7 +299,7 @@ function renderModelOptions(id, label, selected) {
   select.value = selected || "";
 }
 
-// 展示默认收起的高级选项，推理等级仅来自该模型的官方目录。
+// 展示默认收起的高级选项，推理等级来自已合并的模型能力。
 function renderAdvanced() {
   const advanced = settings.advanced;
   renderModelOptions(
@@ -337,6 +337,8 @@ function renderAdvanced() {
   }
   reasoning.value = advanced.subagentReasoning || "";
   $("max-threads").value = advanced.maxThreads ?? "";
+  $("model-truncation-token-limit").value = advanced.modelTruncationTokenLimit ?? "";
+  $("tool-output-token-limit").value = advanced.toolOutputTokenLimit ?? "";
   $("remote-compaction").checked = advanced.remoteCompaction;
 }
 
@@ -351,6 +353,16 @@ function configSelection() {
     throw new Error("请至少选择一个模型");
   const advanced = settings.advanced;
   if (profile === "company") {
+    for (const [value, label] of [
+      [advanced.modelTruncationTokenLimit, "模型目录截断上限"],
+      [advanced.toolOutputTokenLimit, "工具输出上限"],
+    ]) {
+      if (
+        value != null &&
+        (!Number.isInteger(value) || value < 1 || value > 4294967295)
+      )
+        throw new Error(label + "必须是正整数，或留空使用默认值");
+    }
     if (
       advanced.maxThreads !== null &&
       (!Number.isInteger(advanced.maxThreads) ||
@@ -452,6 +464,14 @@ $("auto-review-model").addEventListener("change", () => {
 $("max-threads").addEventListener("input", () => {
   settings.advanced.maxThreads =
     $("max-threads").value === "" ? null : Number($("max-threads").value);
+});
+$("model-truncation-token-limit").addEventListener("input", () => {
+  settings.advanced.modelTruncationTokenLimit =
+    $("model-truncation-token-limit").value === "" ? null : Number($("model-truncation-token-limit").value);
+});
+$("tool-output-token-limit").addEventListener("input", () => {
+  settings.advanced.toolOutputTokenLimit =
+    $("tool-output-token-limit").value === "" ? null : Number($("tool-output-token-limit").value);
 });
 $("remote-compaction").addEventListener("change", () => {
   settings.advanced.remoteCompaction = $("remote-compaction").checked;

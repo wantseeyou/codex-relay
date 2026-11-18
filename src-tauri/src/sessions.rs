@@ -1,4 +1,4 @@
-use crate::config::{atomic_write, PROVIDER};
+use crate::config::{atomic_write, LEGACY_PROVIDER, PROVIDER};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -183,7 +183,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>, recursive: bool) -> Result<(), 
 fn managed_source(provider: Option<&str>, target: &str) -> bool {
     let provider = provider.unwrap_or("openai");
     provider != target
-        && matches!(provider, "openai" | "custom" | PROVIDER)
+        && matches!(provider, "openai" | PROVIDER | LEGACY_PROVIDER)
         && (target == PROVIDER || provider != "openai")
 }
 
@@ -634,9 +634,9 @@ impl Migration {
         paths.sort();
         paths.dedup();
         let sources = if target == PROVIDER {
-            json!(["openai", "custom"])
+            json!(["openai", LEGACY_PROVIDER])
         } else {
-            json!(["custom", PROVIDER])
+            json!([PROVIDER, LEGACY_PROVIDER])
         }
         .to_string();
         let offset_json = serde_json::to_string(offsets).map_err(|_| "无法规划历史位置")?;

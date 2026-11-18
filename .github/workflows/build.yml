@@ -1,110 +1,132 @@
-name: Build and release
-
+name: Windows 1.0.5 package and upgrade verification
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-    branches: [main]
-
 permissions:
   contents: read
-
-concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: false
-
+  actions: read
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-            artifact: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-            artifact: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: '22'
           cache: npm
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.99.1"
-          components: rustfmt
-          targets: ${{ matrix.target }}
+          toolchain: '1.99.1'
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.target }}
+          key: x86_64-pc-windows-msvc
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm run check:version
-      - name: Check Windows client script
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Validate Windows PowerShell 5.1 script
+        shell: powershell
         run: |
           $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'src-tauri/scripts/restart-windows.ps1'), [ref]$null, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
-      - uses: actions/upload-artifact@v7
-        with:
-          name: codex-relay-${{ matrix.target }}
-          path: ${{ matrix.artifact }}
-          if-no-files-found: error
-          retention-days: 14
-
-  release:
-    name: Publish installers
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      - run: npm run check:version
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: codex-relay-*
-          merge-multiple: true
-          path: installers
-      - name: Verify installers and generate checksums
-        working-directory: installers
-        shell: bash
-        run: |
-          shopt -s nullglob
-          mac=( *.dmg )
-          windows=( *.exe )
-          test "${#mac[@]}" -eq 1
-          test "${#windows[@]}" -eq 1
-          sha256sum -- "${mac[@]}" "${windows[@]}" > SHA256SUMS.txt
-          sha256sum --check SHA256SUMS.txt
-      - name: Publish complete release
+      - name: Run configuration regressions on Windows
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin codex-relay -- --test-threads=4
+      - name: Build Windows x64 installer
+        run: npm run build -- --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Download previously verified 1.0.4 installer
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
+        shell: pwsh
         run: |
-          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Pty-Codex-Relay $RELEASE_TAG" --notes-file RELEASE_NOTES.md
-          fi
-          gh release upload "$RELEASE_TAG" installers/* --clobber
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh run download 43601631092 --repo $env:GITHUB_REPOSITORY --name codex-relay-windows-headless-validated --dir "$env:RUNNER_TEMP\previous-relay"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to download old installer' }
+      - name: Verify upgrade, path detection and data preservation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This check requires an isolated Actions runner' }
+          $oldInstaller = @(Get-ChildItem "$env:RUNNER_TEMP\previous-relay" -Recurse -Filter '*.exe')
+          $newInstaller = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe')
+          if ($oldInstaller.Count -ne 1 -or $newInstaller.Count -ne 1) { throw 'Expected one old and one new installer' }
+          $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Pty-Codex-Relay'
+          $appData = Join-Path $env:APPDATA 'com.coolbin.codex-relay'
+          if ((Test-Path $regPath) -or (Test-Path $appData)) { throw 'Runner is not clean; refusing to alter existing user data' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Relay upgrade verification'
+          $codexHome = Join-Path $env:RUNNER_TEMP 'Relay isolated Codex'
+          $env:CODEX_HOME = $codexHome
+          $outputDir = Join-Path $env:GITHUB_WORKSPACE 'out-windows-1.0.5'
+          New-Item -ItemType Directory -Force $outputDir | Out-Null
+
+          # 限制安装进程等待时间，防止弹窗或失败阻塞整个构建。
+          function Invoke-Setup([string]$File, [string[]]$SetupArgs) {
+            $process = Start-Process -FilePath $File -ArgumentList $SetupArgs -PassThru
+            if (-not $process.WaitForExit(120000)) {
+              $process.Kill()
+              throw "Installer timed out: $File"
+            }
+            if ($process.ExitCode -ne 0) { throw "Installer failed with code $($process.ExitCode): $File" }
+          }
+
+          try {
+            Invoke-Setup $oldInstaller[0].FullName @('/S', "/D=$installDir")
+            $oldRegistry = Get-ItemProperty $regPath
+            if ($oldRegistry.DisplayVersion -ne '1.0.4') { throw "Unexpected old version: $($oldRegistry.DisplayVersion)" }
+            $exe = Join-Path $installDir 'codex-relay.exe'
+            if (-not (Test-Path $exe)) { throw 'Old installer did not use the requested directory' }
+            $oldHash = (Get-FileHash $exe -Algorithm SHA256).Hash
+            New-Item -ItemType Directory -Force $appData, $codexHome | Out-Null
+            $settingsFile = Join-Path $appData 'settings.json'
+            $configFile = Join-Path $codexHome 'config.toml'
+            '{"settings":{"apiKey":"isolated-upgrade-test-key","advanced":{"toolOutputTokenLimit":50000}}}' | Set-Content $settingsFile -Encoding utf8
+            'model_provider = "custom"' | Set-Content $configFile -Encoding utf8
+            $settingsHash = (Get-FileHash $settingsFile -Algorithm SHA256).Hash
+            $configHash = (Get-FileHash $configFile -Algorithm SHA256).Hash
+
+            # 不传安装目录，验证新版自行恢复旧目录并覆盖原程序。
+            Invoke-Setup $newInstaller[0].FullName @('/S')
+            $updated = Get-ItemProperty $regPath
+            if ($updated.DisplayVersion -ne '1.0.5') { throw 'Registry version did not update to 1.0.5' }
+            if ($updated.InstallLocation.TrimEnd('\') -ne $installDir.TrimEnd('\')) { throw 'Upgrade changed the installation directory' }
+            if ((Get-FileHash $exe -Algorithm SHA256).Hash -eq $oldHash) { throw 'Upgrade did not replace the executable' }
+            $fileVersion = (Get-Item $exe).VersionInfo.ProductVersion
+            if ($fileVersion -notmatch '^1\.0\.5(?:\.0)?$') { throw "Unexpected installed executable version: $fileVersion" }
+            if ((Get-FileHash $settingsFile -Algorithm SHA256).Hash -ne $settingsHash) { throw 'Upgrade modified saved settings' }
+            if ((Get-FileHash $configFile -Algorithm SHA256).Hash -ne $configHash) { throw 'Upgrade modified Codex config' }
+
+            # 验证同版本重复安装仍复用原目录和卸载项，并保留设置。
+            Invoke-Setup $newInstaller[0].FullName @('/S', '/UPDATE')
+            $entries = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -eq 'Pty-Codex-Relay' })
+            if ($entries.Count -ne 1) { throw "Expected one uninstall entry, found $($entries.Count)" }
+            if ((Get-FileHash $settingsFile -Algorithm SHA256).Hash -ne $settingsHash) { throw 'Reinstall modified saved settings' }
+            if ((Get-FileHash $configFile -Algorithm SHA256).Hash -ne $configHash) { throw 'Reinstall modified Codex config' }
+            $report = [ordered]@{
+              oldVersion = $oldRegistry.DisplayVersion
+              newVersion = $updated.DisplayVersion
+              installedBinaryVersion = $fileVersion
+              detectedOriginalDirectory = $true
+              replacedExecutable = $true
+              settingsPreserved = $true
+              codexConfigPreserved = $true
+              repeatedInstallPassed = $true
+              uninstallEntries = $entries.Count
+            }
+            $report | ConvertTo-Json | Set-Content (Join-Path $outputDir 'upgrade-validation.json') -Encoding utf8
+            $report | ConvertTo-Json | Write-Host
+            Copy-Item $newInstaller[0].FullName $outputDir
+            $package = Join-Path $outputDir $newInstaller[0].Name
+            $hash = (Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($newInstaller[0].Name)" | Set-Content (Join-Path $outputDir 'SHA256SUMS.txt') -Encoding utf8
+          } finally {
+            $uninstaller = Join-Path $installDir 'uninstall.exe'
+            if (Test-Path $uninstaller) { Invoke-Setup $uninstaller @('/S') }
+            if (Test-Path $appData) { Remove-Item $appData -Recurse -Force }
+            if (Test-Path $codexHome) { Remove-Item $codexHome -Recurse -Force }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: codex-relay-windows-1.0.5-validated
+          path: out-windows-1.0.5/*
+          if-no-files-found: error
+          retention-days: 14

@@ -6,7 +6,7 @@
 
 - `GET /v1/models` 返回 `data` 数组，条目至少含 `id`。
 - 对话使用 Codex 所需的 `POST /v1/responses` 及流式响应；不需要本地代理转换。
-- 建议在模型条目中提供 `input_modalities`、`context_window`、`supported_reasoning_levels` 和 `default_reasoning_level`，使配置器无需猜测能力。缺失图片能力时依次沿用已有配置和精确匹配的官方模型能力表；未知模型按未确认图片能力处理。若同名模型与官方能力不同，必须返回真实 `input_modalities`。默认推理强度取接口声明的有效默认值，否则取支持集合中的 `medium` 或首项；没有声明时不填。
+- 模型可用名单始终取自此接口。建议在条目中提供 `input_modalities`、`context_window`、`max_context_window`、`supported_reasoning_levels`、`default_reasoning_level` 和 `tool_mode`。GPT 默认/最大上下文窗口仅使用精确匹配的官方参数，不采用接口或历史窗口；未知 GPT 等待手动更新官方表。其他能力接口声明优先，再补全当前目录、已保存配置和官方参数；上游或手工明确的空推理列表不会被补回；本工具旧版把未知档位写成空数组时，依照保存快照中的未知标记允许新的官方表补全。官方参数表随应用版本维护，已同步 OpenAI Codex `6c0cee502d`（2026-11-17），包含 GPT-6.2 Astra/Sol。缺少声明的 GPT 模型默认启用图片输入和 `code_mode_only`，非 GPT 模型不强加这些默认值；仅文字模型应明确返回 `["text"]`，其他工具模式应返回 `direct` 或 `code_mode`。未知 GPT 窗口不设置，推理等级不猜测。默认推理强度取有效默认值，否则取支持集合中的 `medium` 或首项；没有声明时不填。
 
 ```json
 {
@@ -21,6 +21,8 @@
 ```
 
 以上窗口和强度为格式示例，部署时必须替换为真实值。
+
+模型目录 `truncation_policy.limit` 与 TOML 根字段 `tool_output_token_limit` 使用两个独立高级选项，均不代表模型上下文窗口。目录留空时采用官方默认的一万 tokens；根选项新用户默认 20000，已有明确设置继续保留，留空时移除该根覆盖项。官方模型参数与维护规则见 [official-model-parameters.md](official-model-parameters.md)。
 
 ## 原生生成和改图
 

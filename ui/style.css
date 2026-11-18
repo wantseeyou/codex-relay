@@ -229,6 +229,7 @@ select {
   font-size: 13px;
 }
 #model-count {
+  float: right;
   color: var(--muted);
   font-size: 11px;
 }
@@ -278,10 +279,18 @@ input[type="checkbox"] {
 .official-hint {
   padding: 22px 0;
 }
+#model-options,
 #advanced-options {
   margin-top: 14px;
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+#model-options > summary {
+  font-size: 13px;
+  color: var(--ink);
+}
+#company-settings {
+  margin-bottom: 14px;
 }
 summary {
   cursor: pointer;
