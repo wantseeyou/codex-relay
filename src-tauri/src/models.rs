@@ -1,40 +1,53 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+/// 官方未收录模型且未设置覆盖值时，模型目录的默认截断预算。
+pub const DEFAULT_MODEL_TRUNCATION_TOKEN_LIMIT: u32 = 10_000;
+
+/// 当前接口返回的模型及其可继承能力，不以随包目录限制模型准入。
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
     /// 上游模型标识。
     pub id: String,
-    /// 官方菜单显示名；未收录模型显示实际模型 ID。
+    /// 模型显示名，缺失时使用实际模型 ID。
     #[serde(default)]
     pub display_name: String,
-    /// 名称、窗口及推理参数是否来自随包官方目录。
+    /// 是否存在可供补全缺失参数的随包官方记录。
     #[serde(default)]
     pub official_metadata: bool,
     /// 是否显示在 Codex 模型列表中。
     #[serde(default)]
     pub selected: bool,
-    /// 上游是否接受图片输入。
+    /// 写入目录的图片输入能力，上游声明优先于 GPT 默认值。
     #[serde(default)]
     pub image_input: bool,
-    /// 图片能力是否已经由接口或用户确认。
+    /// 图片能力是否已由接口、已有配置或默认规则确定。
     #[serde(default)]
     pub image_capability_known: bool,
-    /// 上游明确提供的上下文窗口。
+    /// 模型默认上下文窗口；GPT 仅采用随包官方目录，其他模型采用已声明能力。
     pub context_window: Option<u64>,
-    /// 官方允许的最大上下文窗口，区别于默认窗口。
+    /// 模型最大上下文窗口；GPT 未被官方目录收录时不设置。
     pub max_context_window: Option<u64>,
-    /// 官方模型支持的多代理协议版本。
+    /// 官方模型目录的截断 tokens 预算，与根工具输出覆盖项相互独立。
+    #[serde(default)]
+    pub truncation_token_limit: Option<u32>,
+    /// 模型支持的多代理协议版本。
     pub multi_agent_version: Option<String>,
-    /// 官方 Ultra 模式下使用的子代理推理等级。
+    /// 模型 Ultra 模式下使用的子代理推理等级。
     pub multi_agent_reasoning_effort: Option<String>,
-    /// 上游明确支持的推理强度。
+    /// 模型支持的推理强度，接口声明优先。
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
-    /// 上游明确指定的默认推理强度。
+    /// 区分未声明和明确不支持推理，避免空列表被旧配置覆盖。
+    #[serde(default)]
+    pub reasoning_levels_known: bool,
+    /// 工具调用模式，缺失时 GPT 使用 Code Mode，其他模型跟随客户端。
+    #[serde(default)]
+    pub tool_mode: Option<String>,
+    /// 模型默认推理强度，接口声明优先。
     #[serde(default)]
     pub default_reasoning_level: Option<String>,
 }
@@ -178,7 +191,7 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
             display_name: row
                 .get("display_name")
                 .and_then(Value::as_str)
-                .unwrap_or(id)
+                .unwrap_or_default()
                 .to_string(),
             official_metadata: false,
             selected: false,
@@ -190,7 +203,15 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
                 .or_else(|| row.get("context_length"))
                 .and_then(Value::as_u64)
                 .filter(|size| *size > 0 && *size <= i64::MAX as u64),
-            max_context_window: row.get("max_context_window").and_then(Value::as_u64),
+            max_context_window: row
+                .get("max_context_window")
+                .and_then(Value::as_u64)
+                .filter(|size| *size > 0 && *size <= i64::MAX as u64),
+            truncation_token_limit: row
+                .pointer("/truncation_policy/limit")
+                .and_then(Value::as_u64)
+                .and_then(|limit| u32::try_from(limit).ok())
+                .filter(|limit| *limit > 0),
             multi_agent_version: row
                 .get("multi_agent_version")
                 .and_then(Value::as_str)
@@ -200,6 +221,14 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             reasoning_levels: levels,
+            reasoning_levels_known: row
+                .get("supported_reasoning_levels")
+                .is_some_and(Value::is_array),
+            tool_mode: row
+                .get("tool_mode")
+                .and_then(Value::as_str)
+                .filter(|mode| matches!(*mode, "direct" | "code_mode" | "code_mode_only"))
+                .map(str::to_string),
             default_reasoning_level: row
                 .get("default_reasoning_level")
                 .and_then(Value::as_str)
@@ -236,41 +265,97 @@ pub fn parse_catalog(text: &str) -> Result<Vec<Model>, String> {
     parse_models(&serde_json::to_vec(&json!({"data": rows})).map_err(|_| "无法读取现有模型目录")?)
 }
 
-// 仅补全接口未声明的能力，明确的接口声明优先。
+// 仅补全缺失的能力；接口明确声明的空推理列表和仅文字能力均不可覆盖。
 pub fn inherit_metadata(model: &mut Model, previous: &Model) {
+    if model.display_name.is_empty() && !previous.display_name.is_empty() {
+        model.display_name = previous.display_name.clone();
+    }
     if !model.image_capability_known && previous.image_capability_known {
         model.image_input = previous.image_input;
         model.image_capability_known = true;
     }
+    model.context_window = model.context_window.or(previous.context_window);
+    model.max_context_window = model.max_context_window.or(previous.max_context_window);
+    if model.multi_agent_version.is_none() {
+        model.multi_agent_version = previous.multi_agent_version.clone();
+    }
+    if model.multi_agent_reasoning_effort.is_none() {
+        model.multi_agent_reasoning_effort = previous.multi_agent_reasoning_effort.clone();
+    }
+    // 旧设置没有 known 标记，非空支持列表仍代表已有的明确配置。
+    if !model.reasoning_levels_known && model.reasoning_levels.is_empty() {
+        model.reasoning_levels = previous.reasoning_levels.clone();
+        model.reasoning_levels_known =
+            previous.reasoning_levels_known || !previous.reasoning_levels.is_empty();
+    }
+    if model.default_reasoning_level.is_none() {
+        model.default_reasoning_level = previous
+            .default_reasoning_level
+            .as_ref()
+            .filter(|level| model.reasoning_levels.contains(level))
+            .cloned();
+    }
+    if model.tool_mode.is_none() {
+        model.tool_mode = previous.tool_mode.clone();
+    }
 }
 
-// 按精确模型 ID 使用官方显示名、窗口与推理参数，未知模型不猜测。
-pub fn use_official_metadata(model: &mut Model, official: Option<&Model>) {
+// 内置表仅作精确补全；未知 GPT 使用通用工具默认值，不猜测窗口和推理等级。
+pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     model.official_metadata = official.is_some();
-    model.display_name =
-        official.map_or_else(|| model.id.clone(), |entry| entry.display_name.clone());
-    model.context_window = official.and_then(|entry| entry.context_window);
-    model.max_context_window = official.and_then(|entry| entry.max_context_window);
-    model.multi_agent_version = official.and_then(|entry| entry.multi_agent_version.clone());
-    model.multi_agent_reasoning_effort =
-        official.and_then(|entry| entry.multi_agent_reasoning_effort.clone());
-    model.reasoning_levels = official
-        .map(|entry| entry.reasoning_levels.clone())
-        .unwrap_or_default();
-    model.default_reasoning_level =
-        official.and_then(|entry| entry.default_reasoning_level.clone());
+    if let Some(official) = official {
+        inherit_metadata(model, official);
+    }
+    if model.display_name.is_empty() {
+        model.display_name = model.id.clone();
+    }
+    if model.id.starts_with("gpt-") {
+        if model.tool_mode.is_none() {
+            model.tool_mode = Some("code_mode_only".into());
+        }
+        // 公司 GPT 默认允许原生生图所需的图片输入；上游的仅文字声明已优先保留。
+        if !model.image_capability_known {
+            model.image_input = true;
+            model.image_capability_known = true;
+        }
+    }
 }
 
-// 为选中的模型构建 Codex 原生目录，保留官方基础指令。
-pub fn catalog(models: &[Model], auto_review_model: Option<&str>) -> Value {
+// 按模型 ID 固定 GPT 的官方窗口和目录预算，接口与历史值不能覆盖这些参数。
+pub fn apply_official_limits(models: &mut [Model]) -> Result<(), String> {
+    let official = parse_models(include_bytes!("../assets/model-capabilities.json"))?;
+    let official: BTreeMap<_, _> = official
+        .iter()
+        .map(|model| (model.id.as_str(), model))
+        .collect();
+    for model in models
+        .iter_mut()
+        .filter(|model| model.id.starts_with("gpt-"))
+    {
+        let known = official.get(model.id.as_str());
+        model.context_window = known.and_then(|model| model.context_window);
+        model.max_context_window = known.and_then(|model| model.max_context_window);
+        model.truncation_token_limit = known.and_then(|model| model.truncation_token_limit);
+    }
+    Ok(())
+}
+
+// 为选中的模型构建原生目录，统一使用 tokens 预算并保留基础指令。
+pub fn catalog(
+    models: &[Model],
+    auto_review_model: Option<&str>,
+    model_truncation_token_limit: Option<u32>,
+) -> Value {
     let rows: Vec<Value> = models.iter().filter(|model| model.selected).enumerate().map(|(index, model)| {
+        let output_limit = model_truncation_token_limit.or(model.truncation_token_limit)
+            .unwrap_or(DEFAULT_MODEL_TRUNCATION_TOKEN_LIMIT);
         let levels: Vec<Value> = model.reasoning_levels.iter().map(|level| json!({"effort": level, "description": level})).collect();
         let mut value = json!({
             "slug": model.id, "display_name": model.display_name,
             "supported_reasoning_levels": levels, "shell_type": "unified_exec",
             "visibility": "list", "supported_in_api": true, "priority": index,
             "support_verbosity": false, "supports_reasoning_summary_parameter": false,
-            "truncation_policy": {"mode": "bytes", "limit": 10000},
+            "truncation_policy": {"mode": "tokens", "limit": output_limit},
             "experimental_supported_tools": [],
             "input_modalities": if model.image_input { vec!["text", "image"] } else { vec!["text"] },
             "base_instructions": include_str!("../assets/codex-prompt.md")
@@ -281,6 +366,9 @@ pub fn catalog(models: &[Model], auto_review_model: Option<&str>) -> Value {
             .or_else(|| model.reasoning_levels.first());
         if let Some(level) = default_level {
             value["default_reasoning_level"] = json!(level);
+        }
+        if let Some(mode) = &model.tool_mode {
+            value["tool_mode"] = json!(mode);
         }
         if let Some(window) = model.context_window {
             value["context_window"] = json!(window);

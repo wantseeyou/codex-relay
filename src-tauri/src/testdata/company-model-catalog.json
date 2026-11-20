@@ -1,0 +1,253 @@
+{
+  "models": [
+    {
+      "auto_review_model_override": "deepseek-flash",
+      "display_name": "deepseek-flash",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text"
+      ],
+      "priority": 0,
+      "shell_type": "unified_exec",
+      "slug": "deepseek-flash",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    },
+    {
+      "auto_review_model_override": "deepseek-v4-pro",
+      "display_name": "deepseek-v4-pro",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text"
+      ],
+      "priority": 1,
+      "shell_type": "unified_exec",
+      "slug": "deepseek-v4-pro",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    },
+
+    {
+      "auto_review_model_override": "gpt-6.2-astra",
+      "context_window": 272000,
+      "default_reasoning_level": "low",
+      "display_name": "GPT-6.2-Astra",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "max_context_window": 872000,
+      "multi_agent_reasoning_effort": "xhigh",
+      "multi_agent_version": "v2",
+      "priority": 2,
+      "shell_type": "unified_exec",
+      "tool_mode": "code_mode_only",
+      "slug": "gpt-6.2-astra",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [
+        {
+          "description": "low",
+          "effort": "low"
+        },
+        {
+          "description": "medium",
+          "effort": "medium"
+        },
+        {
+          "description": "high",
+          "effort": "high"
+        },
+        {
+          "description": "xhigh",
+          "effort": "xhigh"
+        },
+        {
+          "description": "max",
+          "effort": "max"
+        },
+        {
+          "description": "ultra",
+          "effort": "ultra"
+        }
+      ],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    },
+    {
+      "auto_review_model_override": "gpt-6-astra",
+      "context_window": 272000,
+      "default_reasoning_level": "low",
+      "display_name": "GPT-6-Astra",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "max_context_window": 872000,
+      "multi_agent_reasoning_effort": "xhigh",
+      "multi_agent_version": "v2",
+      "priority": 2,
+      "shell_type": "unified_exec",
+      "tool_mode": "code_mode_only",
+      "slug": "gpt-6-astra",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [
+        {
+          "description": "low",
+          "effort": "low"
+        },
+        {
+          "description": "medium",
+          "effort": "medium"
+        },
+        {
+          "description": "high",
+          "effort": "high"
+        },
+        {
+          "description": "xhigh",
+          "effort": "xhigh"
+        },
+        {
+          "description": "max",
+          "effort": "max"
+        },
+        {
+          "description": "ultra",
+          "effort": "ultra"
+        }
+      ],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    },
+    {
+      "auto_review_model_override": "gpt-6.1-sol",
+      "context_window": 272000,
+      "default_reasoning_level": "low",
+      "display_name": "GPT-6.1-Sol",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "max_context_window": 872000,
+      "multi_agent_reasoning_effort": "xhigh",
+      "multi_agent_version": "v2",
+      "priority": 3,
+      "shell_type": "unified_exec",
+      "tool_mode": "code_mode_only",
+      "slug": "gpt-6.1-sol",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [
+        {
+          "description": "low",
+          "effort": "low"
+        },
+        {
+          "description": "medium",
+          "effort": "medium"
+        },
+        {
+          "description": "high",
+          "effort": "high"
+        },
+        {
+          "description": "xhigh",
+          "effort": "xhigh"
+        },
+        {
+          "description": "max",
+          "effort": "max"
+        },
+        {
+          "description": "ultra",
+          "effort": "ultra"
+        }
+      ],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    },
+    {
+      "auto_review_model_override": "gpt-6.1-terra",
+      "context_window": 500000,
+      "default_reasoning_level": "low",
+      "display_name": "GPT-6.1 Terra",
+      "experimental_supported_tools": [],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "max_context_window": 872000,
+      "multi_agent_reasoning_effort": "xhigh",
+      "multi_agent_version": "v2",
+      "priority": 4,
+      "shell_type": "unified_exec",
+      "tool_mode": "code_mode_only",
+      "slug": "gpt-6.1-terra",
+      "support_verbosity": false,
+      "supported_in_api": true,
+      "supported_reasoning_levels": [
+        {
+          "description": "low",
+          "effort": "low"
+        },
+        {
+          "description": "medium",
+          "effort": "medium"
+        },
+        {
+          "description": "high",
+          "effort": "high"
+        },
+        {
+          "description": "xhigh",
+          "effort": "xhigh"
+        },
+        {
+          "description": "max",
+          "effort": "max"
+        },
+        {
+          "description": "ultra",
+          "effort": "ultra"
+        }
+      ],
+      "supports_reasoning_summary_parameter": false,
+      "truncation_policy": {
+        "limit": 10000,
+        "mode": "tokens"
+      },
+      "visibility": "list"
+    }
+  ]
+}

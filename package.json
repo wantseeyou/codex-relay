@@ -1,12 +1,13 @@
 {
   "name": "codex-relay",
-  "version": "1.0.2",
+  "version": "1.0.6",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
     "check": "node --check ui/app.js",
+    "test:ui": "node --test scripts/services.test.mjs",
     "check:version": "node scripts/check-version.mjs",
     "tauri": "tauri"
   },

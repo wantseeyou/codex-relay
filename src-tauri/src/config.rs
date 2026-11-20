@@ -7,14 +7,17 @@ use crate::{
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
 use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 
-pub const PROVIDER: &str = "codex_relay_company";
+pub const PROVIDER: &str = "custom";
+pub const LEGACY_PROVIDER: &str = "codex_relay_company";
+/// 新用户的根工具输出预算，模型目录截断仍独立设置。
+const DEFAULT_TOOL_OUTPUT_TOKEN_LIMIT: u32 = 20_000;
 const CONNECTION_FIELDS: &[&str] = &[
     "model_provider",
     "model",
@@ -24,6 +27,7 @@ const CONNECTION_FIELDS: &[&str] = &[
     "model_auto_compact_token_limit",
     "model_auto_compact_token_limit_scope",
     "model_reasoning_effort",
+    "tool_output_token_limit",
 ];
 const AGENT_FIELDS: &[&str] = &[
     "default_subagent_model",
@@ -43,6 +47,10 @@ pub struct Advanced {
     pub max_threads: Option<u32>,
     /// 自动审批使用的模型，空值使用主模型；不改变审批权限。
     pub auto_review_model: Option<String>,
+    /// 模型目录截断 tokens 上限，空值采用对应官方模型默认值，通常为一万。
+    pub model_truncation_token_limit: Option<u32>,
+    /// config.toml 的独立工具输出预算，新用户默认两万；空值移除根覆盖项。
+    pub tool_output_token_limit: Option<u32>,
     /// 公司服务支持 Responses V2 压缩时才启用。
     pub remote_compaction: bool,
 }
@@ -58,7 +66,7 @@ pub struct Settings {
     pub models: Vec<Model>,
     /// 应用配置时使用的默认模型。
     pub default_model: String,
-    /// 主模型推理强度，空值沿用官方模型默认等级。
+    /// 主模型推理强度，空值沿用模型默认等级。
     #[serde(default)]
     pub default_reasoning: Option<String>,
     /// 默认折叠的高级接入选项。
@@ -67,15 +75,18 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    // 为新用户提供公司默认地址，不预填密钥或虚构模型。
+    // 新用户地址由服务清单提供，不预填密钥或虚构模型。
     fn default() -> Self {
         Self {
-            base_url: "http://192.168.6.97:8881/v1".into(),
+            base_url: String::new(),
             api_key: String::new(),
             models: Vec::new(),
             default_model: String::new(),
             default_reasoning: None,
-            advanced: Advanced::default(),
+            advanced: Advanced {
+                tool_output_token_limit: Some(DEFAULT_TOOL_OUTPUT_TOKEN_LIMIT),
+                ..Advanced::default()
+            },
         }
     }
 }
@@ -90,9 +101,22 @@ struct Saved {
     official_baseline: Option<String>,
 }
 
+/// 首页可选择的服务，文件中仅需维护名称和 API 基础地址。
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Service {
+    /// 下拉框显示名称，同一清单内唯一。
+    pub name: String,
+    /// HTTP(S) 基础地址，根路径自动补全 /v1。
+    pub url: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    /// 从可编辑配置文件读取的服务列表。
+    pub services: Vec<Service>,
+    /// 服务配置文件位置，便于维护名称和地址。
+    pub services_path: String,
     /// 已保存的接入设置。
     pub settings: Settings,
     /// 从现有文件读取的实际配置归属。
@@ -207,6 +231,10 @@ fn redact_preview(item: &mut serde_json::Value) {
         serde_json::Value::Object(table) => {
             for (key, child) in table {
                 let name = key.to_ascii_lowercase();
+                // 输出预算是公开数值，预览应保留它，凭证 token 仍按原规则隐藏。
+                if name == "tool_output_token_limit" && child.is_number() {
+                    continue;
+                }
                 if [
                     "key",
                     "token",
@@ -252,7 +280,7 @@ fn current(doc: &DocumentMut) -> &'static str {
         .get("model_provider")
         .and_then(Item::as_str)
         .unwrap_or("openai");
-    if provider == PROVIDER || provider == "custom" {
+    if matches!(provider, PROVIDER | LEGACY_PROVIDER) {
         "company"
     } else if provider == "openai" && doc.get("openai_base_url").is_none() {
         "official"
@@ -330,7 +358,7 @@ fn restore_agent_limit(doc: &mut DocumentMut, baseline: &DocumentMut) -> Result<
     Ok(())
 }
 
-// 验证保存字段，应用公司配置时再要求有效 Key 和至少一个模型。
+// 校验保存字段并固定 GPT 官方窗口，应用公司配置时再要求有效 Key 和至少一个模型。
 fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String> {
     settings.base_url = models::normalize_url(&settings.base_url)?;
     settings.api_key = settings.api_key.trim().to_string();
@@ -350,6 +378,7 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
             return Err("模型列表包含无效或重复标识".into());
         }
     }
+    models::apply_official_limits(&mut settings.models)?;
     if applying {
         if settings.api_key.is_empty() {
             return Err("请先填写 API Key".into());
@@ -365,7 +394,7 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
             if !settings.models.iter().any(|model| {
                 model.id == settings.default_model && model.reasoning_levels.contains(level)
             }) {
-                return Err("默认模型的官方参数不支持该思考强度".into());
+                return Err("默认模型不支持该思考强度".into());
             }
         }
         for id in [
@@ -383,6 +412,12 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
                 return Err("高级选项中的模型必须在当前列表中勾选".into());
             }
         }
+        if settings.advanced.model_truncation_token_limit == Some(0) {
+            return Err("模型目录截断上限必须大于 0，留空使用官方默认值".into());
+        }
+        if settings.advanced.tool_output_token_limit == Some(0) {
+            return Err("工具输出上限必须大于 0，留空移除根覆盖项".into());
+        }
         if settings.advanced.max_threads == Some(0) {
             return Err("子代理并发上限必须大于 0，留空使用 Codex 默认值".into());
         }
@@ -397,7 +432,7 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
                 .iter()
                 .any(|model| &model.id == id && model.reasoning_levels.contains(level))
             {
-                return Err("所选子代理模型的官方参数不支持该推理等级".into());
+                return Err("所选子代理模型不支持该推理等级".into());
             }
         }
     }
@@ -426,7 +461,68 @@ impl Store {
             Some(text) => {
                 serde_json::from_str(&text).map_err(|_| "已保存的设置损坏，请保留文件并检查".into())
             }
-            None => Ok(Saved::default()),
+            None => {
+                let mut saved = Saved::default();
+                saved.settings.base_url = self.services()?[0].url.clone();
+                Ok(saved)
+            }
+        }
+    }
+
+    // 首次复制随包服务清单，后续只读用户文件；损坏时明确报错而不回退或覆盖。
+    fn services(&self) -> Result<Vec<Service>, String> {
+        let path = self.data_dir.join("services.json");
+        let result = (|| {
+            let text = match read_optional(&path)? {
+                Some(text) => text,
+                None => {
+                    let defaults = include_str!("../assets/services.json");
+                    atomic_write(&path, defaults.as_bytes())?;
+                    defaults.into()
+                }
+            };
+            let mut services: Vec<Service> =
+                serde_json::from_str(&text).map_err(|_| "需要包含 name、url 的 JSON 数组")?;
+            if services.is_empty() {
+                return Err("至少需要一个服务".into());
+            }
+            let mut names = BTreeSet::new();
+            let mut urls = BTreeSet::new();
+            for service in &mut services {
+                service.name = service.name.trim().to_string();
+                if service.name.is_empty() || service.name.chars().any(char::is_control) {
+                    return Err("服务名称不能为空或包含控制字符".into());
+                }
+                service.url = models::normalize_url(&service.url)?;
+                if !names.insert(service.name.clone()) || !urls.insert(service.url.clone()) {
+                    return Err("服务名称或地址重复".into());
+                }
+            }
+            Ok(services)
+        })();
+        result.map_err(|error: String| format!("服务配置 {}：{error}", path.display()))
+    }
+
+    // 限制 Key 的目标为清单服务或已保存地址，兼容旧版自定义地址。
+    pub fn connection_url(&self, requested: Option<&str>) -> Result<String, String> {
+        let _lock = self.lock()?;
+        let saved = self.load()?;
+        self.resolve_service_url(
+            requested.unwrap_or(&saved.settings.base_url),
+            &saved.settings,
+        )
+    }
+
+    // 验证目标时重新读取清单，防止界面或并发实例提交未知地址。
+    fn resolve_service_url(&self, requested: &str, saved: &Settings) -> Result<String, String> {
+        let url = models::normalize_url(requested)?;
+        let services = self.services()?;
+        if services.iter().any(|service| service.url == url)
+            || models::normalize_url(&saved.base_url).ok().as_ref() == Some(&url)
+        {
+            Ok(url)
+        } else {
+            Err("所选服务不在 services.json 中，请更新配置并重新打开软件".into())
         }
     }
 
@@ -443,6 +539,8 @@ impl Store {
         let original = read_optional(&self.config_path)?;
         let doc = parse(original.as_deref().unwrap_or_default())?;
         Ok(View {
+            services: self.services()?,
+            services_path: self.data_dir.join("services.json").to_string_lossy().into(),
             settings: saved.settings,
             current: if original.is_none() {
                 "unconfigured"
@@ -455,18 +553,43 @@ impl Store {
         })
     }
 
-    // 保存已通过接口验证的 Key，合并模型选择与现有目录能力。
+    // 保存同一次验证的地址与 Key；只从同一服务合并模型选择和目录能力。
     pub fn accept_verified_key(
         &self,
+        base_url: String,
         api_key: String,
         mut models: Vec<Model>,
     ) -> Result<Verification, String> {
         let _lock = self.lock()?;
         let mut saved = self.load()?;
+        let base_url = self.resolve_service_url(&base_url, &saved.settings)?;
+        // 同名模型在不同服务可能有不同能力，切换时不沿用原服务的模型和协议开关。
+        let same_saved_service = models::normalize_url(&saved.settings.base_url)? == base_url;
+        if !same_saved_service {
+            saved.settings.models.clear();
+            saved.settings.default_model.clear();
+            saved.settings.default_reasoning = None;
+            saved.settings.advanced.subagent_model = None;
+            saved.settings.advanced.subagent_reasoning = None;
+            saved.settings.advanced.auto_review_model = None;
+            saved.settings.advanced.remote_compaction = false;
+        }
+        saved.settings.base_url = base_url.clone();
         let doc = parse(&read_optional(&self.config_path)?.unwrap_or_default())?;
+        let provider = doc.get("model_provider").and_then(Item::as_str);
+        let same_service = provider
+            .and_then(|id| {
+                doc.get("model_providers")
+                    .and_then(|providers| providers.get(id))
+            })
+            .and_then(|provider| provider.get("base_url"))
+            .and_then(Item::as_str)
+            .map(|url| models::normalize_url(url).is_ok_and(|url| url == base_url))
+            // 旧版目录可能缺少 Provider 地址；仅未切换服务时沿用既有导入行为。
+            .unwrap_or(same_saved_service);
         let mut existing = Vec::new();
         let mut warning = None;
-        if current(&doc) == "company" {
+        if current(&doc) == "company" && same_service {
             if let Some(path) = doc.get("model_catalog_json").and_then(Item::as_str) {
                 let path = self
                     .config_path
@@ -508,20 +631,41 @@ impl Store {
                 .is_some_and(|old| old.selected)
                 || (first_setup
                     && current(&doc) == "company"
+                    && same_service
                     && (existing.contains_key(model.id.as_str())
                         || current_model == Some(model.id.as_str())));
+            // 当前目录可能已经被用户手工调整，优先于上次保存的快照；接口声明始终优先。
+            if let Some(old) = existing.get(model.id.as_str()) {
+                let mut old = (*old).clone();
+                // 旧目录会把未知档位写成空数组；用保存快照区分未知和明确不支持，允许官方表升级补全。
+                if old.reasoning_levels.is_empty()
+                    && previous.get(model.id.as_str()).is_some_and(|saved| {
+                        !saved.reasoning_levels_known && saved.reasoning_levels.is_empty()
+                    })
+                {
+                    old.reasoning_levels_known = false;
+                }
+                models::inherit_metadata(model, &old);
+            }
             if let Some(old) = previous.get(model.id.as_str()) {
                 models::inherit_metadata(model, old);
             }
-            if let Some(old) = existing.get(model.id.as_str()) {
-                models::inherit_metadata(model, old);
-            }
-            if let Some(official) = known.get(model.id.as_str()) {
-                models::inherit_metadata(model, official);
-            }
-            models::use_official_metadata(model, known.get(model.id.as_str()).copied());
+            models::complete_metadata(model, known.get(model.id.as_str()).copied());
         }
-        if first_setup && current(&doc) == "company" {
+        // 接管旧版尚未管理的手工预算，避免第一次使用新选项就覆盖用户已有值。
+        if current(&doc) == "company"
+            && (first_setup || saved.settings.advanced.tool_output_token_limit.is_none())
+        {
+            if let Some(item) = doc.get("tool_output_token_limit") {
+                let limit = item
+                    .as_integer()
+                    .and_then(|limit| u32::try_from(limit).ok())
+                    .filter(|limit| *limit > 0)
+                    .ok_or("现有工具输出上限必须是大于 0 的整数")?;
+                saved.settings.advanced.tool_output_token_limit = Some(limit);
+            }
+        }
+        if first_setup && current(&doc) == "company" && same_service {
             saved.settings.default_model = current_model.unwrap_or_default().into();
             saved.settings.default_reasoning = doc
                 .get("model_reasoning_effort")
@@ -594,6 +738,7 @@ impl Store {
                 "model_auto_compact_token_limit",
                 "model_auto_compact_token_limit_scope",
                 "model_reasoning_effort",
+                "tool_output_token_limit",
                 "profile",
             ] {
                 doc.remove(key);
@@ -624,17 +769,10 @@ impl Store {
             {
                 v2.remove("max_concurrent_threads_per_session");
             }
-            let provider = doc
+            let legacy_provider = doc
                 .get("model_providers")
-                .and_then(|item| item.get(PROVIDER));
-            if provider.is_some()
-                && provider
-                    .and_then(|item| item.get("name"))
-                    .and_then(Item::as_str)
-                    != Some("Codex Relay")
-            {
-                return Err("专属 Provider 名称已被其他配置占用，已停止修改".into());
-            }
+                .and_then(|item| item.get(LEGACY_PROVIDER))
+                .cloned();
             let catalog_a = self.data_dir.join("models-a.json");
             let catalog_b = self.data_dir.join("models-b.json");
             let catalog_path =
@@ -646,6 +784,7 @@ impl Store {
             let catalog_bytes = serde_json::to_vec_pretty(&models::catalog(
                 &saved.settings.models,
                 saved.settings.advanced.auto_review_model.as_deref(),
+                saved.settings.advanced.model_truncation_token_limit,
             ))
             .map_err(|_| "无法创建模型目录")?;
             catalog = Some((catalog_path.clone(), catalog_bytes));
@@ -654,14 +793,27 @@ impl Store {
             if let Some(level) = &saved.settings.default_reasoning {
                 doc["model_reasoning_effort"] = value(level);
             }
+            if let Some(limit) = saved.settings.advanced.tool_output_token_limit {
+                doc["tool_output_token_limit"] = value(i64::from(limit));
+            }
             doc["model_catalog_json"] = value(catalog_path.to_string_lossy().to_string());
             table(&mut doc, "features")?.insert("image_generation", value(true));
             let provider = table(&mut doc, "model_providers")?
                 .entry(PROVIDER)
-                .or_insert(Item::Table(Table::new()))
+                .or_insert(legacy_provider.unwrap_or(Item::Table(Table::new())))
                 .as_table_like_mut()
                 .ok_or("专属 Provider 不是配置表，已停止修改")?;
-            provider.insert("name", value("Codex Relay"));
+            let same_target = provider
+                .get("base_url")
+                .and_then(Item::as_str)
+                .and_then(|url| models::normalize_url(url).ok())
+                .is_some_and(|url| url == saved.settings.base_url);
+            // 自定义 Header 与查询参数可能包含凭证；目标不同或不明时不能带到新服务。
+            if !same_target {
+                provider.remove("http_headers");
+                provider.remove("query_params");
+            }
+            provider.insert("name", value("custom"));
             for key in [
                 "env_key",
                 "env_key_instructions",
@@ -720,7 +872,9 @@ impl Store {
                 restore_child(&mut doc, &baseline, "agents", key)?;
             }
             restore_agent_limit(&mut doc, &baseline)?;
-            restore_child(&mut doc, &baseline, "model_providers", PROVIDER)?;
+            if saved.official_baseline.is_some() {
+                restore_child(&mut doc, &baseline, "model_providers", PROVIDER)?;
+            }
             if current(&parse(original.as_deref().unwrap_or_default())?) == "company" {
                 restore_child(&mut doc, &baseline, "features", "image_generation")?;
             }
@@ -756,11 +910,19 @@ impl Store {
             return Err("存在未完成的文件或会话变更，请先点击“处理会话”恢复，再重启 Codex".into());
         }
         let client = Client::discover()?;
-        progress.step(1, "等待 Codex 正常退出");
-        client.stop()?;
+        progress.step(1, "关闭 Codex 并确认所属进程退出");
+        let stopped = client.stop()?;
+        if !stopped {
+            progress.skip(1, "Codex 未运行，无需关闭");
+        }
         progress.step(2, "从原路径打开 Codex 并确认运行状态");
         client.start()?;
-        Ok("Codex 已重新打开；配置和会话未修改".into())
+        Ok(if stopped {
+            "Codex 已重新打开；配置和会话未修改"
+        } else {
+            "Codex 已打开；配置和会话未修改"
+        }
+        .into())
     }
 
     // 只保存配置文件，使用独立文件事务，不关闭客户端或扫描历史。
@@ -816,11 +978,23 @@ impl Store {
         })
     }
 
+    // 客户端退出且持有工具和会话写锁后恢复事务，保留本次已验证的完整连接而非仅 Key。
+    pub(crate) fn recover_verified_settings(
+        &self,
+        verified_settings: &Settings,
+    ) -> Result<(), String> {
+        sessions::recover(&self.data_dir)?;
+        let mut saved = self.load()?;
+        // 先恢复官方快照等事务状态，再成对保存地址、Key 和模型，防止新 Key 配上旧地址。
+        saved.settings = verified_settings.clone();
+        self.persist(&saved)
+    }
+
     // 独立关闭客户端并切换历史归属，完成后保持关闭，不应用模型设置。
     pub fn migrate_only(
         &self,
         profile: &str,
-        verified_key: &str,
+        verified_settings: &Settings,
         progress: &mut Progress,
     ) -> Result<String, String> {
         progress.step(0, "检查会话目标归属与操作锁");
@@ -831,17 +1005,16 @@ impl Store {
         };
         let _lock = self.lock()?;
         let client = Client::discover()?;
-        progress.step(1, "等待 Codex 正常退出；完成后不会自动打开");
-        client.stop()?;
+        progress.step(1, "关闭 Codex 并确认所属进程退出；完成后不会自动打开");
+        if !client.stop()? {
+            progress.skip(1, "Codex 未运行，无需关闭；完成后保持关闭");
+        }
         progress.step(2, "检查其他写入进程并取得会话写锁");
         client.ensure_no_session_writers()?;
         let _writer_guard = sessions::lock_idle_home(&self.codex_home)?;
         if sessions::has_pending(&self.data_dir)? {
             progress.step(3, "按备份恢复上次未完成的变更");
-            sessions::recover(&self.data_dir)?;
-            let mut saved = self.load()?;
-            saved.settings.api_key = verified_key.into();
-            self.persist(&saved)?;
+            self.recover_verified_settings(verified_settings)?;
         } else {
             progress.skip(3, "没有未完成的变更，无需恢复");
         }

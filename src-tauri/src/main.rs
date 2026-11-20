@@ -4,6 +4,8 @@ mod models;
 mod operation;
 mod restart;
 mod sessions;
+#[cfg(test)]
+mod tests;
 use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
 use operation::{Progress, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -22,25 +24,26 @@ fn get_state(store: tauri::State<'_, Store>) -> Result<View, String> {
     store.view()
 }
 
-// 修改 Key 时立即锁定后续操作，必须重新验证。
+// 修改服务或 Key 时立即锁定后续操作，必须重新验证。
 #[tauri::command]
 async fn lock_session(session: tauri::State<'_, Session>) -> Result<(), String> {
     *session.settings.lock().await = None;
     Ok(())
 }
 
-// 用公司模型接口验证 Key，成功后保存并开放配置页。
+// 向所选服务验证 Key，成功后成对保存地址和凭证并开放配置页。
 #[tauri::command]
 async fn verify_key(
     store: tauri::State<'_, Store>,
     session: tauri::State<'_, Session>,
     api_key: String,
+    base_url: Option<String>,
 ) -> Result<Verification, String> {
     let mut verified = session.settings.lock().await;
     *verified = None;
-    let base_url = store.view()?.settings.base_url;
-    let models = models::fetch(base_url, api_key.clone()).await?;
-    let result = store.accept_verified_key(api_key, models)?;
+    let base_url = store.connection_url(base_url.as_deref())?;
+    let models = models::fetch(base_url.clone(), api_key.clone()).await?;
+    let result = store.accept_verified_key(base_url, api_key, models)?;
     *verified = Some(result.settings.clone());
     Ok(result)
 }
@@ -174,7 +177,7 @@ async fn migrate_sessions(
     on_progress: Channel<Snapshot>,
 ) -> Result<String, String> {
     let verified = session.settings.lock().await;
-    let verified_key = verified.as_ref().ok_or("请先验证 API Key")?.api_key.clone();
+    let verified_settings = verified.as_ref().ok_or("请先验证 API Key")?.clone();
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut progress = Progress::new(
@@ -190,7 +193,7 @@ async fn migrate_sessions(
             ],
             on_progress,
         )?;
-        let result = store.migrate_only(&profile, &verified_key, &mut progress);
+        let result = store.migrate_only(&profile, &verified_settings, &mut progress);
         progress.finish(&result, result.as_deref().unwrap_or_default());
         result
     })

@@ -58,11 +58,12 @@ impl Client {
     }
 
     // 正常退出并确认客户端及其会话服务已停止，超时不修改配置。
-    pub fn stop(&self) -> Result<(), String> {
-        self.state("stop").map_err(|_| {
+    pub fn stop(&self) -> Result<bool, String> {
+        let state = self.state("stop").map_err(|_| {
             "客户端未在 20 秒内正常退出，配置和会话尚未修改；请结束任务后重试".to_string()
         })?;
-        self.wait_for_services()
+        self.wait_for_services()?;
+        Ok(state != "not_running")
     }
 
     // 等待应用目录内的会话服务退出，不将常驻崩溃报告程序当作客户端。
@@ -127,11 +128,12 @@ impl Client {
             return Err("客户端启动失败，请手动打开".into());
         }
         self.state("started")
+            .map(|_| ())
             .map_err(|_| "客户端已收到启动请求，但尚未确认运行，请手动检查".into())
     }
 
     // 通过 AppKit 读取实时应用状态，路径仅作为参数传递。
-    fn state(&self, action: &str) -> Result<(), String> {
+    fn state(&self, action: &str) -> Result<String, String> {
         let output = Command::new("/usr/bin/osascript")
             .args([
                 "-l",
@@ -145,7 +147,7 @@ impl Client {
             .output()
             .map_err(|_| "无法调用系统应用服务")?;
         if output.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&output.stdout).trim().into())
         } else {
             Err("客户端状态检查失败".into())
         }
@@ -161,9 +163,13 @@ impl Client {
         })
     }
 
-    // 等待主窗口和所属后台进程退出后才允许修改会话。
-    pub fn stop(&self) -> Result<(), String> {
-        Self::command("stop", &self.target).map(|_| ())
+    // 先请求正常退出，再按原句柄结束残留进程，确认停止后才允许修改会话。
+    pub fn stop(&self) -> Result<bool, String> {
+        match Self::command("stop", &self.target)?.as_str() {
+            "stopped" => Ok(true),
+            "not_running" => Ok(false),
+            _ => Err("客户端退出状态无效，配置和会话尚未修改".into()),
+        }
     }
 
     // 拒绝在独立 CLI 或编辑器后端仍运行时改写历史。
@@ -183,6 +189,13 @@ impl Client {
         let script = dir.path().join("client.ps1");
         std::fs::write(&script, include_bytes!("../scripts/restart-windows.ps1"))
             .map_err(|_| "无法保存客户端控制脚本")?;
+        std::fs::write(
+            dir.path().join("windows-client.cs"),
+            include_bytes!("../scripts/windows-client.cs"),
+        )
+        .map_err(|_| "无法保存 Windows 原生客户端控制代码")?;
+        let target_file = dir.path().join("target.json");
+        std::fs::write(&target_file, target).map_err(|_| "无法保存客户端启动信息")?;
         let output = Command::new("powershell.exe")
             .args([
                 "-NoProfile",
@@ -192,20 +205,44 @@ impl Client {
                 "-File",
             ])
             .arg(&script)
-            .args(["-Action", action, "-Target", target])
+            .args(["-Action", action, "-TargetFile"])
+            .arg(&target_file)
             .creation_flags(0x08000000)
             .output()
             .map_err(|_| "无法启动 Windows 应用控制服务")?;
         if !output.status.success() {
-            return Err(match action {
+            let message = match action {
                 "stop" => "客户端未能正常退出，配置和会话尚未修改；请结束任务后重试",
                 "start" => "客户端启动未确认，请手动打开 Codex",
                 "quiescent" => {
                     "还有 Codex 命令行或编辑器后端在运行，请关闭后再应用；配置和会话尚未修改"
                 }
                 _ => "未找到已安装的 Codex 或 ChatGPT",
+            };
+            let report = String::from_utf8_lossy(&output.stdout);
+            let detail = serde_json::from_str::<serde_json::Value>(report.trim())
+                .ok()
+                .and_then(|report| {
+                    let error = report.get("error")?.as_str()?;
+                    Some(
+                        match report.get("code").and_then(serde_json::Value::as_i64) {
+                            Some(code) => format!("{error}；错误码：{code}"),
+                            None => error.into(),
+                        },
+                    )
+                })
+                .unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).trim().into());
+            if detail.contains("run the configurator without administrator privileges") {
+                return Err(format!(
+                    "Windows 未允许管理员身份激活 MSIX 客户端，请退出本工具并以普通权限重新打开（{detail}）"
+                ));
             }
-            .into());
+            if detail.contains("MSIX activation timed out") {
+                return Err(format!(
+                    "Windows 注册应用激活在 20 秒内未响应，请检查 Codex 是否挂起后重试（{detail}）"
+                ));
+            }
+            return Err(format!("{message}（Windows {action}：{detail}）"));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().into())
     }
@@ -218,7 +255,7 @@ impl Client {
         Err("仅支持 Windows 和 macOS".into())
     }
     // 不在未知平台上执行退出操作。
-    pub fn stop(&self) -> Result<(), String> {
+    pub fn stop(&self) -> Result<bool, String> {
         Err("不支持的平台".into())
     }
     // 不允许未知平台写入会话。

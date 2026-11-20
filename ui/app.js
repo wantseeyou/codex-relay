@@ -7,6 +7,7 @@ const labels = {
   unconfigured: "尚未配置",
 };
 let settings = { baseUrl: "", apiKey: "", models: [], defaultModel: "" };
+let services = [];
 let busy = false;
 let ready = false;
 let verified = false;
@@ -228,7 +229,7 @@ function renderSelection() {
   $("default-model").value = defaultModel;
   const model = selected.find(model => model.id === defaultModel);
   const reasoning = $("default-reasoning");
-  reasoning.replaceChildren(new Option("使用官方默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
+  reasoning.replaceChildren(new Option("使用模型默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
   (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level, level)));
   if (!model?.reasoningLevels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
   reasoning.value = settings.defaultReasoning || "";
@@ -244,7 +245,7 @@ function renderSelection() {
   renderAdvanced();
 }
 
-// 在主界面直接显示模型复选框，能力仅作为说明。
+// 在模型设置抽屉中生成模型复选框，能力仅作为说明。
 function renderModels() {
   const list = $("model-list");
   list.replaceChildren();
@@ -264,9 +265,9 @@ function renderModels() {
     name.textContent = model.displayName || model.id;
     copy.append(name);
     const metadata = document.createElement("small");
-    metadata.textContent = model.officialMetadata
-      ? model.id + " · 官方窗口 " + model.contextWindow.toLocaleString()
-      : model.id + " · 官方目录未收录，窗口不指定";
+    metadata.textContent = model.contextWindow
+      ? model.id + " · 上下文窗口 " + model.contextWindow.toLocaleString()
+      : model.id + " · 窗口未声明";
     copy.append(metadata);
     if (model.imageInput || !model.imageCapabilityKnown) {
       const capability = document.createElement("small");
@@ -299,7 +300,7 @@ function renderModelOptions(id, label, selected) {
   select.value = selected || "";
 }
 
-// 展示默认收起的高级选项，推理等级仅来自该模型的官方目录。
+// 展示默认收起的高级选项，推理等级来自已合并的模型能力。
 function renderAdvanced() {
   const advanced = settings.advanced;
   renderModelOptions(
@@ -337,6 +338,8 @@ function renderAdvanced() {
   }
   reasoning.value = advanced.subagentReasoning || "";
   $("max-threads").value = advanced.maxThreads ?? "";
+  $("model-truncation-token-limit").value = advanced.modelTruncationTokenLimit ?? "";
+  $("tool-output-token-limit").value = advanced.toolOutputTokenLimit ?? "";
   $("remote-compaction").checked = advanced.remoteCompaction;
 }
 
@@ -351,6 +354,16 @@ function configSelection() {
     throw new Error("请至少选择一个模型");
   const advanced = settings.advanced;
   if (profile === "company") {
+    for (const [value, label] of [
+      [advanced.modelTruncationTokenLimit, "模型目录截断上限"],
+      [advanced.toolOutputTokenLimit, "工具输出上限"],
+    ]) {
+      if (
+        value != null &&
+        (!Number.isInteger(value) || value < 1 || value > 4294967295)
+      )
+        throw new Error(label + "必须是正整数，或留空使用默认值");
+    }
     if (
       advanced.maxThreads !== null &&
       (!Number.isInteger(advanced.maxThreads) ||
@@ -368,13 +381,34 @@ function configSelection() {
   return { profile, modelIds, defaultModel: settings.defaultModel, defaultReasoning: settings.defaultReasoning || null, advanced };
 }
 
+// 从配置生成服务选项，保留清单外的旧地址，避免把已有 Key 自动发往新服务。
+function renderServices(view) {
+  services = [...view.services];
+  if (!services.some((service) => service.url === settings.baseUrl)) {
+    services.push({ name: "已保存的服务（配置外）", url: settings.baseUrl });
+  }
+  $("service").replaceChildren(...services.map((service) => new Option(service.name, service.url)));
+  $("service").value = settings.baseUrl;
+  $("service").title = "服务配置：" + view.servicesPath;
+  renderService();
+}
+
+// 同时显示所选地址与验证对象，让用户能辨认 Key 正在连接的服务。
+function renderService() {
+  const service = services.find((service) => service.url === $("service").value);
+  $("service-address").textContent = $("service").value;
+  $("verified-service").textContent = (service?.name || "服务") + " · Key 已验证";
+}
+
 // 每次进入配置页前验证 Key，仅成功后保存并开放下一步。
 async function verify() {
   verified = false;
   renderAccess();
   const apiKey = $("api-key").value.trim();
   if (!apiKey) throw new Error("请输入 API Key");
-  const result = await invoke("verify_key", { apiKey });
+  const baseUrl = $("service").value;
+  if (!baseUrl) throw new Error("请选择服务");
+  const result = await invoke("verify_key", { apiKey, baseUrl });
   settings = result.settings;
   $("verification-warning").textContent = result.warning || "";
   $("verification-warning").hidden = !result.warning;
@@ -394,7 +428,7 @@ async function load() {
   const view = await invoke("get_state");
   settings = view.settings;
   $("api-key").value = settings.apiKey;
-  $("service-address").textContent = "公司服务：" + settings.baseUrl;
+  renderServices(view);
   $("profile").value = view.current === "official" ? "official" : "company";
   renderCurrent(view);
   ready = true;
@@ -402,10 +436,25 @@ async function load() {
     message("正在验证已保存的 Key…");
     await verify();
   } else {
-    message("请输入 Key，验证通过后继续");
+    message("请选择服务并填写 Key，验证通过后继续");
   }
 }
 
+$("service").addEventListener("change", () =>
+  perform(async () => {
+    verified = false;
+    // 不跨服务复用凭证，避免用户只换地址就误发原服务的 Key。
+    $("api-key").value = "";
+    $("api-key").type = "password";
+    $("reveal-key").textContent = "显示";
+    $("reveal-key").setAttribute("aria-label", "显示 Key");
+    $("reveal-key").setAttribute("aria-pressed", "false");
+    renderService();
+    renderAccess();
+    await invoke("lock_session");
+    message("已切换服务，请输入该服务的 Key 并重新验证");
+  }, "正在切换服务…"),
+);
 $("reveal-key").addEventListener("click", () => {
   const show = $("api-key").type === "password";
   $("api-key").type = show ? "text" : "password";
@@ -423,7 +472,7 @@ $("change-key").addEventListener("click", () =>
     renderAccess();
     await invoke("lock_session");
     $("api-key").type = "password";
-    message("修改后需重新验证，验证通过后才能继续");
+    message("可切换服务或修改 Key，验证通过后才能继续");
   }, "正在锁定配置…"),
 );
 $("profile").addEventListener("change", () => {
@@ -452,6 +501,14 @@ $("auto-review-model").addEventListener("change", () => {
 $("max-threads").addEventListener("input", () => {
   settings.advanced.maxThreads =
     $("max-threads").value === "" ? null : Number($("max-threads").value);
+});
+$("model-truncation-token-limit").addEventListener("input", () => {
+  settings.advanced.modelTruncationTokenLimit =
+    $("model-truncation-token-limit").value === "" ? null : Number($("model-truncation-token-limit").value);
+});
+$("tool-output-token-limit").addEventListener("input", () => {
+  settings.advanced.toolOutputTokenLimit =
+    $("tool-output-token-limit").value === "" ? null : Number($("tool-output-token-limit").value);
 });
 $("remote-compaction").addEventListener("change", () => {
   settings.advanced.remoteCompaction = $("remote-compaction").checked;

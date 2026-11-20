@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
+const script = await readFile(new URL("../ui/app.js", import.meta.url), "utf8");
+const services = [
+  { name: "帕提亚", url: "http://192.168.6.97:8881/v1" },
+  { name: "西柚", url: "http://172.18.88.3:8080/v1" },
+];
+
+// 提供验证入口需要的 DOM 行为，事件仍由真实页面脚本注册和处理。
+class Element {
+  // 保存控件值和事件，避免测试依赖外部浏览器或网络。
+  constructor(id = "") {
+    Object.assign(this, { id, value: "", textContent: "", hidden: false, disabled: false,
+      type: "password", dataset: {}, children: [], listeners: {} });
+  }
+  // 注册页面实际使用的事件处理器。
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  // 保留可访问性属性以便使用相同的生产渲染路径。
+  setAttribute(name, value) { this[name] = value; }
+  // 用生产脚本生成的选项替换当前控件内容。
+  replaceChildren(...children) { this.children = children; }
+  // 向列表追加模型或选项。
+  append(...children) { this.children.push(...children); }
+  // 区分配置页内外控件，验证未授权配置不能操作。
+  contains(element) { return this.id === "home-screen" && homeIds.has(element.id); }
+  // 触发真实事件并等待异步 IPC 与界面更新结束。
+  async fire(name) {
+    this.listeners[name]?.({ preventDefault() {} });
+    await setImmediate();
+  }
+}
+const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>")[0]
+  .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
+
+// 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false } = {}) {
+  const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
+    .map((match) => [match[1], new Element(match[1])]));
+  const calls = [];
+  const settings = { baseUrl, apiKey, models: [], defaultModel: "", advanced: {} };
+  const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
+  const context = vm.createContext({
+    document: { getElementById: (id) => elements.get(id),
+      querySelectorAll: () => [...elements.values()], createElement: () => new Element() },
+    Option: class extends Element {
+      // 与浏览器选项一致保存名称和地址供生产脚本选择。
+      constructor(text, value) { super(); this.textContent = text; this.value = value; }
+    },
+    window: { __TAURI__: { core: { invoke: async (command, args) => {
+      calls.push({ command, args: structuredClone(args) });
+      if (command === "get_state") return structuredClone(view);
+      if (command === "verify_key") {
+        if (failure) throw "Key 验证失败（HTTP 401）";
+        return { settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
+      }
+    } } } },
+  });
+  vm.runInContext(script, context);
+  await setImmediate();
+  return { elements, calls, context };
+}
+
+test("首次入口显示配置中的名称和地址", async () => {
+  const { elements } = await start();
+  assert.deepEqual(elements.get("service").children.map((option) => option.textContent), ["帕提亚", "西柚"]);
+  assert.equal(elements.get("service").value, services[0].url);
+  assert.match(elements.get("service-address").textContent, /192\.168\.6\.97:8881/);
+  assert.equal(elements.get("home-screen").hidden, true);
+});
+
+test("重开后向保存的服务自动复验而非默认服务", async () => {
+  const { calls, elements } = await start({ baseUrl: services[1].url, apiKey: "xiyou-key" });
+  assert.deepEqual(calls.find((call) => call.command === "verify_key").args,
+    { baseUrl: services[1].url, apiKey: "xiyou-key" });
+  assert.equal(elements.get("service").value, services[1].url);
+  assert.equal(elements.get("home-screen").hidden, false);
+  assert.match(elements.get("verified-service").textContent, /西柚/);
+});
+
+test("换服务清除原 Key 并锁定，重新输入后才向新地址验证", async () => {
+  const { elements, calls } = await start({ apiKey: "pty-key" });
+  await elements.get("change-key").fire("click");
+  elements.get("service").value = services[1].url;
+  await elements.get("service").fire("change");
+  assert.equal(elements.get("api-key").value, "");
+  assert.equal(elements.get("home-screen").hidden, true);
+  assert.match(elements.get("service-address").textContent, /172\.18\.88\.3:8080/);
+  assert.equal(calls.filter((call) => call.command === "verify_key").length, 1);
+  elements.get("api-key").value = "xiyou-key";
+  await elements.get("key-form").fire("submit");
+  assert.deepEqual(calls.filter((call) => call.command === "verify_key").at(-1).args,
+    { baseUrl: services[1].url, apiKey: "xiyou-key" });
+  assert.equal(elements.get("home-screen").hidden, false);
+});
+
+test("验证失败保留选择并禁止进入配置页", async () => {
+  const { elements } = await start({ baseUrl: services[1].url, apiKey: "wrong", failure: true });
+  assert.equal(elements.get("service").value, services[1].url);
+  assert.equal(elements.get("key-screen").hidden, false);
+  assert.equal(elements.get("apply").disabled, true);
+  assert.match(elements.get("feedback").textContent, /401/);
+});
+
+test("清单外旧地址保留为明确的已保存服务，不把旧 Key 发往新服务", async () => {
+  const url = "https://legacy.test/v1";
+  const { calls, elements } = await start({ baseUrl: url, apiKey: "old-key" });
+  assert.equal(elements.get("service").value, url);
+  assert.match(elements.get("service").children.at(-1).textContent, /已保存/);
+  assert.equal(calls.find((call) => call.command === "verify_key").args.baseUrl, url);
+});
