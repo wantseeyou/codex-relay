@@ -6,6 +6,7 @@ mod restart;
 mod sessions;
 #[cfg(test)]
 mod tests;
+mod updater;
 use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
 use operation::{Progress, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -206,6 +207,8 @@ async fn migrate_sessions(
 // 初始化用户目录并注册本机操作。
 fn main() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateState::default())
         .manage(Session::default())
         .setup(|app| {
             let data_dir = std::env::var_os("CODEX_RELAY_DATA_DIR")
@@ -238,7 +241,9 @@ fn main() {
             preview_config,
             apply_config,
             restart_codex,
-            migrate_sessions
+            migrate_sessions,
+            updater::check_update,
+            updater::install_update
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {

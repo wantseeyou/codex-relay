@@ -6,6 +6,7 @@
     <title>Pty-Codex-Relay</title>
     <link rel="stylesheet" href="style.css" />
     <script src="app.js" defer></script>
+    <script src="updater.js" defer></script>
   </head>
   <body>
     <main>
@@ -213,9 +214,13 @@
         <code id="operation-log-path"></code>
       </details>
     </dialog>
+    <section id="update-panel" aria-label="软件更新">
+      <p id="update-status" role="status" aria-live="polite">正在检查更新…</p>
+      <button id="install-update" type="button" hidden>更新并重启 Relay</button>
+    </section>
     <footer>
-      <span>Pty-Codex-Relay <small>1.0.6</small></span
-      ><span>Windows · macOS</span>
+      <span>Pty-Codex-Relay <small>1.0.7</small></span
+      ><button id="check-update" class="text-button" type="button">检查更新</button>
     </footer>
   </body>
 </html>

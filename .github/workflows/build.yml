@@ -26,11 +26,16 @@ jobs:
           - os: macos-15-intel
             target: aarch64-apple-darwin
             bundles: app,dmg
-            artifact: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            artifact: |
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: nsis
-            artifact: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            artifact: |
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +54,8 @@ jobs:
           key: ${{ matrix.target }}
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - run: npm run test:ui
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run check:version
       - name: Check Windows client script
         if: runner.os == 'Windows'
@@ -58,11 +65,32 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'src-tauri/scripts/restart-windows.ps1'), [ref]$null, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      # 普通提交和 PR 不需要签名私钥；只有版本标签生成可安装的签名更新包。
+      - name: Build unsigned CI installers
+        shell: bash
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: npm run build -- --config '{"bundle":{"createUpdaterArtifacts":false}}' --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      - name: Build signed release installers
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      # 上传统一平铺目录，避免 macOS 的 dmg/、macos/ 子目录破坏发布清单。
+      - name: Stage release assets
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ matrix.artifact }}
+        run: |
+          shopt -s nullglob
+          files=( $ARTIFACT_PATHS )
+          test "${#files[@]}" -gt 0
+          mkdir -p release-assets
+          cp -- "${files[@]}" release-assets/
       - uses: actions/upload-artifact@v7
         with:
           name: codex-relay-${{ matrix.target }}
-          path: ${{ matrix.artifact }}
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 14
 
@@ -85,6 +113,7 @@ jobs:
           pattern: codex-relay-*
           merge-multiple: true
           path: installers
+      - run: node scripts/create-update-manifest.mjs
       - name: Verify installers and generate checksums
         working-directory: installers
         shell: bash
@@ -92,9 +121,11 @@ jobs:
           shopt -s nullglob
           mac=( *.dmg )
           windows=( *.exe )
+          updates=( *.app.tar.gz )
           test "${#mac[@]}" -eq 1
           test "${#windows[@]}" -eq 1
-          sha256sum -- "${mac[@]}" "${windows[@]}" > SHA256SUMS.txt
+          test "${#updates[@]}" -eq 1
+          sha256sum -- "${mac[@]}" "${windows[@]}" "${updates[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
       - name: Publish complete release
         env:
@@ -103,7 +134,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
+            test "$(cat release-state.txt)" = "true" || { echo "已发布版本不可覆盖，请使用新版本号"; exit 1; }
+          else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "Pty-Codex-Relay $RELEASE_TAG" --notes-file RELEASE_NOTES.md
           fi
           gh release upload "$RELEASE_TAG" installers/* --clobber

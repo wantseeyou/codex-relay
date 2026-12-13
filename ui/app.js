@@ -46,6 +46,7 @@ function renderAccess() {
   $("start-sessions").disabled =
     busy || !ready || !verified || !$("session-profile").value;
   $("close-operation").disabled = busy;
+  window.renderUpdaterAccess?.();
 }
 
 // 执行单个操作并展示明确的失败原因。

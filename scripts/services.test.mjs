@@ -6,6 +6,7 @@ import vm from "node:vm";
 
 const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
 const script = await readFile(new URL("../ui/app.js", import.meta.url), "utf8");
+const updaterScript = await readFile(new URL("../ui/updater.js", import.meta.url), "utf8");
 const services = [
   { name: "帕提亚", url: "http://192.168.6.97:8881/v1" },
   { name: "西柚", url: "http://172.18.88.3:8080/v1" },
@@ -38,10 +39,13 @@ const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>"
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
 // 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false } = {}) {
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
   const calls = [];
+  let releaseCheck, releaseInstall, updateChannel;
+  const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
+  const installGate = new Promise((resolve) => { releaseInstall = resolve; });
   const settings = { baseUrl, apiKey, models: [], defaultModel: "", advanced: {} };
   const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
   const context = vm.createContext({
@@ -51,8 +55,23 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
       // 与浏览器选项一致保存名称和地址供生产脚本选择。
       constructor(text, value) { super(); this.textContent = text; this.value = value; }
     },
-    window: { __TAURI__: { core: { invoke: async (command, args) => {
-      calls.push({ command, args: structuredClone(args) });
+    window: { __TAURI__: { core: {
+      Channel: class {
+        // 保留真实进度回调接口，让测试控制阶段和时序。
+        onmessage = null;
+      }, invoke: async (command, args) => {
+      calls.push({ command, args: structuredClone(Object.fromEntries(Object.entries(args).filter(([key]) => key !== "onProgress"))) });
+      if (command === "check_update") {
+        if (holdCheck) await checkGate;
+        if (updateError) throw updateError;
+        return structuredClone(update);
+      }
+      if (command === "install_update") {
+        updateChannel = args.onProgress;
+        if (holdInstall) await installGate;
+        if (installError) throw installError;
+        return;
+      }
       if (command === "get_state") return structuredClone(view);
       if (command === "verify_key") {
         if (failure) throw "Key 验证失败（HTTP 401）";
@@ -61,8 +80,9 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
     } } } },
   });
   vm.runInContext(script, context);
+  vm.runInContext(updaterScript, context);
   await setImmediate();
-  return { elements, calls, context };
+  return { elements, calls, context, releaseCheck, releaseInstall, progress: (value) => updateChannel.onmessage(value) };
 }
 
 test("首次入口显示配置中的名称和地址", async () => {
@@ -112,4 +132,64 @@ test("清单外旧地址保留为明确的已保存服务，不把旧 Key 发往
   assert.equal(elements.get("service").value, url);
   assert.match(elements.get("service").children.at(-1).textContent, /已保存/);
   assert.equal(calls.find((call) => call.command === "verify_key").args.baseUrl, url);
+});
+
+test("没有 Key 也自动检查更新，当前版本不显示安装入口", async () => {
+  const { elements, calls } = await start();
+  assert.equal(calls.filter((call) => call.command === "check_update").length, 1);
+  assert.equal(calls.some((call) => call.command === "verify_key"), false);
+  assert.equal(elements.get("update-status").textContent, "已是最新版本");
+  assert.equal(elements.get("install-update").hidden, true);
+});
+
+test("发现新版本仅提示，不自动安装；安装点击重复时仅调用一次", async () => {
+  const { elements, calls, releaseInstall } = await start({ update: { version: "1.0.8" }, holdInstall: true });
+  assert.match(elements.get("update-status").textContent, /1\.0\.8/);
+  assert.equal(elements.get("install-update").hidden, false);
+  assert.equal(calls.some((call) => call.command === "install_update"), false);
+  await elements.get("install-update").fire("click");
+  await elements.get("install-update").fire("click");
+  assert.equal(calls.filter((call) => call.command === "install_update").length, 1);
+  assert.equal(elements.get("api-key").disabled, true);
+  releaseInstall(); await setImmediate();
+  assert.equal(elements.get("install-update").disabled, true);
+  assert.equal(calls.some((call) => ["restart_codex", "migrate_sessions", "apply_config"].includes(call.command)), false);
+});
+
+test("检查失败不影响 Key 和配置操作，手动检查可重试", async () => {
+  const { elements, calls } = await start({ updateError: "GitHub 不可达" });
+  assert.match(elements.get("update-status").textContent, /GitHub 不可达/);
+  assert.equal(elements.get("api-key").disabled, false);
+  await elements.get("check-update").fire("click");
+  assert.equal(calls.filter((call) => call.command === "check_update").length, 2);
+  assert.equal(elements.get("install-update").hidden, true);
+});
+
+test("慢检查不阻塞配置加载，重复检查不并发请求", async () => {
+  const { elements, calls, releaseCheck } = await start({ holdCheck: true });
+  assert.equal(elements.get("api-key").disabled, false);
+  assert.equal(elements.get("check-update").disabled, true);
+  await elements.get("check-update").fire("click");
+  assert.equal(calls.filter((call) => call.command === "check_update").length, 1);
+  releaseCheck(); await setImmediate();
+  assert.equal(elements.get("check-update").disabled, false);
+});
+
+test("下载、校验和安装进度分别显示，签名或安装失败后恢复重试", async () => {
+  const { elements, progress, releaseInstall } = await start({
+    update: { version: "1.0.8" }, installError: "签名校验失败", holdInstall: true,
+  });
+  await elements.get("install-update").fire("click");
+  progress({ stage: "downloading", downloaded: 50, total: 100 });
+  assert.match(elements.get("update-status").textContent, /50%/);
+  progress({ stage: "downloading", downloaded: 1048576, total: null });
+  assert.match(elements.get("update-status").textContent, /1\.0 MB/);
+  progress({ stage: "verifying" });
+  assert.match(elements.get("update-status").textContent, /校验/);
+  progress({ stage: "installing" });
+  assert.match(elements.get("update-status").textContent, /即将重启/);
+  releaseInstall(); await setImmediate();
+  assert.equal(elements.get("update-status").textContent, "签名校验失败");
+  assert.equal(elements.get("install-update").disabled, false);
+  assert.equal(elements.get("api-key").disabled, false);
 });

@@ -441,7 +441,7 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
 
 impl Store {
     // 为读取或写入操作取得跨进程锁，防止多个实例互相覆盖。
-    fn lock(&self) -> Result<fs::File, String> {
+    pub(crate) fn lock(&self) -> Result<fs::File, String> {
         private_dir(&self.data_dir)?;
         let file = fs::OpenOptions::new()
             .read(true)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Pty-Codex-Relay",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "identifier": "com.coolbin.codex-relay",
   "build": {
     "frontendDist": "../ui"
@@ -42,6 +42,19 @@
         "displayLanguageSelector": false,
         "languages": ["SimpChinese"]
       }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQzNDBDRTRCOUVGRDNCQjUKUldTMU8vMmVTODVBMDZ0bGlvR3l3c2pnU090b0kyWGpBd0E1N2QyVkdsMzh0cTBvSmFoMzhvSGMK",
+      "endpoints": [
+        "https://github.com/wantseeyou/codex-relay/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
     }
   }
 }

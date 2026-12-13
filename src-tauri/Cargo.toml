@@ -1,6 +1,6 @@
 [package]
 name = "codex-relay"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 description = "Codex 配置工具"
 
@@ -20,6 +20,10 @@ rusqlite = { version = "0.38", features = ["bundled", "backup"] }
 sha2 = "0.10"
 zstd = "0.13"
 filetime = "0.2"
+tauri-plugin-updater = "2"
+
+[dev-dependencies]
+tauri = { version = "2.11", features = ["test"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

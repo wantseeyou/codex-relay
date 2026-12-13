@@ -86,12 +86,40 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run check:version
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 npm run dev
-npm run build -- --bundles app,dmg
+npm run build -- --config '{"bundle":{"createUpdaterArtifacts":false}}' --bundles app,dmg
 ```
 
 Windows 安装包保持相同应用名称、标识和当前用户安装范围；升级会识别旧版安装目录，沿原目录替换程序并保留工具设置、配置备份和 Codex 会话。普通安装仍需完成向导，运行中的工具会提示关闭。需要无界面升级时可使用安装包的 `/S /UPDATE` 参数。
 
-Windows 在 Windows 构建机运行 `npm run build -- --bundles nsis`。两平台构建流程见 `.github/workflows/build.yml`；推送 main、提交 PR 或手动运行时构建两平台安装包。推送 `v1.0.0` 等版本标签后，校验源码版本与标签一致，两平台全部成功才发布 GitHub Release，并附上 SHA-256 校验文件。
+Windows 在 Windows 构建机运行单次安装包构建。普通本地构建不生成更新签名：
+
+```sh
+npm run build -- --config '{"bundle":{"createUpdaterArtifacts":false}}' --bundles nsis
+```
+
+## 自动更新与发布
+
+安装 1.0.7 或更新版本后，软件启动时检查 GitHub Release；也可点击页脚“检查更新”。发现新版本后点击“更新并重启 Relay”，下载、校验签名并安装。只重启本工具，不重启 Codex、不应用配置、不处理会话；工具设置和备份保持在原数据目录。检查不需要服务 Key，网络失败不会影响原功能，可以重试。客户端必须能访问 GitHub 及其发布文件域名；该公共更新地址要求仓库公开。
+
+1.0.6 及更早版本没有更新入口，需要最后手动安装一次 1.0.7。Windows 使用原安装目录升级；macOS 更新必须从可写的已安装应用运行，不要在 DMG 中直接运行。
+
+`.github/workflows/build.yml` 在 main 提交、PR 或手动运行时自动构建；推送版本标签时发布。发布前同步修改 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、页脚版本和 `RELEASE_NOTES.md`，再执行：
+
+```sh
+npm run check:version
+npm run check
+npm run test:ui
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+# 提交并推送代码后，以实际版本号创建标签。
+git tag v1.0.7
+git push origin v1.0.7
+```
+
+双平台测试、构建和签名全部成功后，才一次发布 Windows x64 安装器、macOS Apple Silicon DMG、macOS 更新包、签名、`SHA256SUMS.txt` 和 `latest.json`。已发布版本不可覆盖；修复必须使用新版本号。失败不会切换客户端更新源，重跑失败的工作流即可继续未发布的版本。
+
+发布密钥保存在仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`，可选密码为 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；公钥在 `tauri.conf.json`。客户端拒绝无效签名和签名版本不匹配的更新包。私钥不得提交仓库，需由维护者离线备份；丢失后旧客户端无法信任新密钥签发的版本。首次接入已有签名体系时应复用原密钥，不重新生成。Tauri 更新签名与 Apple/Windows 系统代码签名不同。
+
+本地签名构建可设置 `TAURI_SIGNING_PRIVATE_KEY` 为签名工具支持的密钥文件路径，并设置对应密码；普通开发和 PR 构建关闭 `createUpdaterArtifacts`，不需要私钥。
 
 macOS 包位于 `src-tauri/target/release/bundle/`。当前为本地开发签名；正式外部分发仍需 Apple Developer 签名、公证及 Windows 代码签名配置。
 
@@ -100,6 +128,8 @@ macOS 包位于 `src-tauri/target/release/bundle/`。当前为本地开发签名
 公司接口要求见 [server-contract.md](docs/server-contract.md)。
 
 ## 验证状态
+
+1.0.7：本地 34 项 Rust 测试、16 项 Node 测试通过，包括更新清单缺件拒绝、启动检查与失败重试、签名篡改和版本绑定拒绝、旧版本过滤及跨实例操作互斥。macOS Apple Silicon 签名应用与更新归档构建通过；隔离数据目录下已检查更新入口、检查失败反馈和手动重试。Windows 安装与真实发布端点升级仍需发布后验收。
 
 1.0.4：修复没有可访问主窗口时立即失败的分支。Windows 使用 EnumWindows 枚举窗口，按原句柄确认退出，并通过父子进程创建时间排除 PID 复用；MSIX 使用 AUMID 和 COM 激活，激活调用最长等待 20 秒，失败不直接执行包内 exe。管理员身份被 Windows 拒绝激活时明确提示普通权限运行。Windows PowerShell 5.1 已复现旧版相同报错，修复后通过 13 项原生生命周期检查及 6 项安装发现检查，覆盖隐藏/有属主窗口、无窗口进程、PID 复用保护和激活超时。Windows 安装包构建通过；实际安装版 Codex 仍需目标设备验收。临时测试不随源码发布。
 

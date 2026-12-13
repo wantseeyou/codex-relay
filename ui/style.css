@@ -483,3 +483,23 @@ footer small {
 .default-fields {
   margin: 16px 0;
 }
+
+#update-panel {
+  padding: 0 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.6;
+}
+#update-status {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+#update-status[data-tone="error"] {
+  color: var(--error);
+}
+footer .text-button {
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
+}
