@@ -265,7 +265,7 @@ pub fn parse_catalog(text: &str) -> Result<Vec<Model>, String> {
     parse_models(&serde_json::to_vec(&json!({"data": rows})).map_err(|_| "无法读取现有模型目录")?)
 }
 
-// 仅补全缺失的能力；接口明确声明的空推理列表和仅文字能力均不可覆盖。
+// 继承阶段只补全缺失字段，保留接口明确的空推理列表和仅文字声明。
 pub fn inherit_metadata(model: &mut Model, previous: &Model) {
     if model.display_name.is_empty() && !previous.display_name.is_empty() {
         model.display_name = previous.display_name.clone();
@@ -300,11 +300,20 @@ pub fn inherit_metadata(model: &mut Model, previous: &Model) {
     }
 }
 
-// 内置表仅作精确补全；未知 GPT 使用通用工具默认值，不猜测窗口和推理等级。
+// 按型号补全能力及 6.3 Astra 的手工档位；其他未知 GPT 不推测窗口或推理等级。
 pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     model.official_metadata = official.is_some();
     if let Some(official) = official {
         inherit_metadata(model, official);
+    }
+    // 6.3 Astra 的接口和旧目录可能缺失档位，按手工兼容规则补齐；已有非空列表保持原值。
+    // 此规则独立于官方参数表，只补推理档位，不继承其他型号的上下文窗口。
+    if model.id == "gpt-6.3-astra" && model.reasoning_levels.is_empty() {
+        model.reasoning_levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
+            .map(str::to_string)
+            .to_vec();
+        model.reasoning_levels_known = true;
+        model.default_reasoning_level.get_or_insert("medium".into());
     }
     if model.display_name.is_empty() {
         model.display_name = model.id.clone();

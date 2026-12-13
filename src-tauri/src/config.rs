@@ -634,7 +634,7 @@ impl Store {
                     && same_service
                     && (existing.contains_key(model.id.as_str())
                         || current_model == Some(model.id.as_str())));
-            // 当前目录可能已经被用户手工调整，优先于上次保存的快照；接口声明始终优先。
+            // 当前目录优先于保存快照；先保留接口声明，空档位再交给型号兼容规则处理。
             if let Some(old) = existing.get(model.id.as_str()) {
                 let mut old = (*old).clone();
                 // 旧目录会把未知档位写成空数组；用保存快照区分未知和明确不支持，允许官方表升级补全。

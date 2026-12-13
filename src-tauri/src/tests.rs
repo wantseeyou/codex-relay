@@ -1049,3 +1049,119 @@ fn service_transaction_recovery_preserves_verified_connection_and_restores_basel
     let journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
     assert_eq!(journal["state"], "rolled_back");
 }
+
+#[test]
+// 验证 6.3 缺失或空档位时补齐六档，默认仍为 medium 且不推测上下文窗口。
+fn astra63_empty_reasoning_receives_manual_fallback() {
+    for row in [
+        json!({"id":"gpt-6.3-astra"}),
+        json!({"id":"gpt-6.3-astra", "supported_reasoning_levels":[]}),
+    ] {
+        let fixture = Fixture::new("");
+        let settings = fixture.verify(json!([row]));
+        assert_eq!(
+            settings.models[0].reasoning_levels,
+            ["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert!(settings.models[0].reasoning_levels_known);
+        let settings = select(settings, "gpt-6.3-astra", None);
+        fixture.apply("company", settings).unwrap();
+        let model = &fixture.catalog()["models"][0];
+        assert_eq!(model["default_reasoning_level"], "medium");
+        assert_eq!(
+            model["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(model.get("context_window").is_none());
+        assert!(model.get("max_context_window").is_none());
+        assert!(fixture.config().get("model_reasoning_effort").is_none());
+    }
+}
+
+#[test]
+// 验证六档均可写入真实配置，非法档位拒绝且不改动已保存配置。
+fn astra63_manual_reasoning_choices_are_applied_and_validated() {
+    let fixture = Fixture::new("");
+    for effort in ["low", "medium", "high", "xhigh", "max", "ultra"] {
+        let settings = select(
+            fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+            "gpt-6.3-astra",
+            Some(effort),
+        );
+        fixture.apply("company", settings).unwrap();
+        assert_eq!(fixture.config()["model_reasoning_effort"], effort);
+    }
+    let before = fs::read(&fixture.store.config_path).unwrap();
+    let settings = select(
+        fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+        "gpt-6.3-astra",
+        Some("invalid"),
+    );
+    assert!(fixture.apply("company", settings).is_err());
+    assert_eq!(fs::read(&fixture.store.config_path).unwrap(), before);
+}
+
+#[test]
+// 验证接口声明的非空档位和默认值优先，并保留该型号其他明确的能力声明。
+fn astra63_declared_reasoning_is_not_overridden() {
+    let fixture = Fixture::new("");
+    let settings = fixture.verify(
+        json!([{"id":"gpt-6.3-astra", "supported_reasoning_levels":["high","max"],
+        "default_reasoning_level":"max", "input_modalities":["text"], "tool_mode":"direct"}]),
+    );
+    assert_eq!(settings.models[0].reasoning_levels, ["high", "max"]);
+    assert_eq!(
+        settings.models[0].default_reasoning_level.as_deref(),
+        Some("max")
+    );
+    assert!(!settings.models[0].image_input);
+    assert_eq!(settings.models[0].tool_mode.as_deref(), Some("direct"));
+    fixture
+        .apply("company", select(settings, "gpt-6.3-astra", Some("max")))
+        .unwrap();
+    let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    assert_eq!(refreshed.models[0].reasoning_levels, ["high", "max"]);
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("max"));
+}
+
+#[test]
+// 验证旧版保存的空目录可升级补齐，复验保留所选档位且不影响其他型号。
+fn astra63_legacy_empty_catalog_is_completed_without_affecting_other_models() {
+    let fixture = Fixture::new("");
+    let mut settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    settings.models[0].reasoning_levels.clear();
+    settings.models[0].reasoning_levels_known = false;
+    settings.models[0].default_reasoning_level = None;
+    let settings = select(settings, "gpt-6.3-astra", None);
+    fixture.apply("company", settings).unwrap();
+    assert_eq!(
+        fixture.catalog()["models"][0]["supported_reasoning_levels"],
+        json!([])
+    );
+    let refreshed = fixture.verify(
+        json!([{"id":"gpt-6.3-astra"}, {"id":"gpt-6.3-astra-preview"}, {"id":"gpt-6.3-sol"}]),
+    );
+    assert_eq!(
+        refreshed
+            .models
+            .iter()
+            .find(|model| model.id == "gpt-6.3-astra")
+            .unwrap()
+            .reasoning_levels
+            .len(),
+        6
+    );
+    assert!(refreshed
+        .models
+        .iter()
+        .filter(|model| model.id != "gpt-6.3-astra")
+        .all(|model| model.reasoning_levels.is_empty()));
+    fixture
+        .apply("company", select(refreshed, "gpt-6.3-astra", Some("ultra")))
+        .unwrap();
+    let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("ultra"));
+}
