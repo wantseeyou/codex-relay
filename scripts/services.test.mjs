@@ -10,6 +10,7 @@ const updaterScript = await readFile(new URL("../ui/updater.js", import.meta.url
 const services = [
   { name: "帕提亚", url: "http://192.168.6.97:8881/v1" },
   { name: "西柚", url: "http://172.18.88.3:8080/v1" },
+  { name: "西柚深圳", url: "http://172.18.86.94:8080/v1" },
 ];
 
 // 提供验证入口需要的 DOM 行为，事件仍由真实页面脚本注册和处理。
@@ -87,7 +88,7 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
 
 test("首次入口显示配置中的名称和地址", async () => {
   const { elements } = await start();
-  assert.deepEqual(elements.get("service").children.map((option) => option.textContent), ["帕提亚", "西柚"]);
+  assert.deepEqual(elements.get("service").children.map((option) => option.textContent), ["帕提亚", "西柚", "西柚深圳"]);
   assert.equal(elements.get("service").value, services[0].url);
   assert.match(elements.get("service-address").textContent, /192\.168\.6\.97:8881/);
   assert.equal(elements.get("home-screen").hidden, true);
@@ -192,4 +193,19 @@ test("下载、校验和安装进度分别显示，签名或安装失败后恢�
   assert.equal(elements.get("update-status").textContent, "签名校验失败");
   assert.equal(elements.get("install-update").disabled, false);
   assert.equal(elements.get("api-key").disabled, false);
+});
+
+test("切换西柚深圳时清除旧 Key，新 Key 仅发往深圳地址", async () => {
+  const { elements, calls } = await start({ apiKey: "old-test-key" });
+  await elements.get("change-key").fire("click");
+  elements.get("service").value = services[2].url;
+  await elements.get("service").fire("change");
+  assert.equal(elements.get("api-key").value, "");
+  assert.equal(elements.get("home-screen").hidden, true);
+  assert.match(elements.get("service-address").textContent, /172\.18\.86\.94:8080\/v1/);
+  assert.equal(calls.filter((call) => call.command === "verify_key").length, 1);
+  elements.get("api-key").value = "shenzhen-test-key";
+  await elements.get("key-form").fire("submit");
+  assert.deepEqual(calls.filter((call) => call.command === "verify_key").at(-1).args,
+    { baseUrl: "http://172.18.86.94:8080/v1", apiKey: "shenzhen-test-key" });
 });

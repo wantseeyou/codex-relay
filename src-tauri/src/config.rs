@@ -469,7 +469,7 @@ impl Store {
         }
     }
 
-    // 首次复制随包服务清单，后续只读用户文件；损坏时明确报错而不回退或覆盖。
+    // 首次复制服务清单，一次性补齐深圳服务；后续保留用户删改，损坏时不覆盖。
     fn services(&self) -> Result<Vec<Service>, String> {
         let path = self.data_dir.join("services.json");
         let result = (|| {
@@ -497,6 +497,38 @@ impl Store {
                 if !names.insert(service.name.clone()) || !urls.insert(service.url.clone()) {
                     return Err("服务名称或地址重复".into());
                 }
+            }
+            let migration = self.data_dir.join("services-shenzhen-v1.0.9.applied");
+            if read_optional(&migration)?.is_none() {
+                let defaults: Vec<Service> =
+                    serde_json::from_str(include_str!("../assets/services.json"))
+                        .map_err(|_| "随包服务清单格式错误")?;
+                let mut addition = defaults
+                    .into_iter()
+                    .find(|service| service.name == "西柚深圳")
+                    .ok_or("随包清单缺少西柚深圳服务")?;
+                addition.url = models::normalize_url(&addition.url)?;
+                // 名称或标准化地址冲突时保留用户已有项目，不能覆盖地址或产生重复条目。
+                if !names.contains(&addition.name) && !urls.contains(&addition.url) {
+                    // 原条目保留 JSON 原文，避免未知字段的大整数或小数在迁移时丢失精度。
+                    let mut entries: Vec<Box<serde_json::value::RawValue>> =
+                        serde_json::from_str(&text).map_err(|_| "无法合并服务配置")?;
+                    entries.push(
+                        serde_json::value::to_raw_value(&addition)
+                            .map_err(|_| "无法生成新增服务")?,
+                    );
+                    if read_optional(&path)?.as_deref() != Some(text.as_str()) {
+                        return Err("服务清单在升级期间发生变化，请重新打开软件".into());
+                    }
+                    atomic_write(
+                        &path,
+                        &serde_json::to_vec_pretty(&entries).map_err(|_| "无法生成服务清单")?,
+                    )?;
+                    services.push(addition);
+                }
+                // 先保存清单再标记；标记失败时下次按名称/地址去重重试，不重复添加。
+                // 完成标记后允许用户自行移除深圳项目，不在每次启动时强行恢复。
+                atomic_write(&migration, b"1\n")?;
             }
             Ok(services)
         })();

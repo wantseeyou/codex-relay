@@ -729,11 +729,13 @@ fn non_gpt_context_limits_remain_declared_by_provider() {
 fn service_defaults_are_seeded_and_read_from_configuration() {
     let fixture = Fixture::new("");
     let view = fixture.store.view().unwrap();
-    assert_eq!(view.services.len(), 2);
+    assert_eq!(view.services.len(), 3);
     assert_eq!(view.services[0].name, "帕提亚");
     assert_eq!(view.services[0].url, "http://192.168.6.97:8881/v1");
     assert_eq!(view.services[1].name, "西柚");
     assert_eq!(view.services[1].url, "http://172.18.88.3:8080/v1");
+    assert_eq!(view.services[2].name, "西柚深圳");
+    assert_eq!(view.services[2].url, "http://172.18.86.94:8080/v1");
     let path = fixture.store.data_dir.join("services.json");
     assert_eq!(view.services_path, path.to_string_lossy());
     let custom = r#"[{"name":"新服务","url":"https://example.test/api/"}]"#;
@@ -1164,4 +1166,122 @@ fn astra63_legacy_empty_catalog_is_completed_without_affecting_other_models() {
         .unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
     assert_eq!(refreshed.default_reasoning.as_deref(), Some("ultra"));
+}
+
+#[test]
+// 验证升级保留自定义名称、地址、顺序及已保存的连接和 Key，只追加一次深圳服务。
+fn shenzhen_service_upgrade_preserves_custom_entries_and_saved_connection() {
+    let fixture = Fixture::new("");
+    fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    let before_settings = fs::read(fixture.store.data_dir.join("settings.json")).unwrap();
+    let path = fixture.store.data_dir.join("services.json");
+    let original = json!([
+        {"name":"我的服务", "url":"https://example.test/custom/", "region":"自定义备注"},
+        {"name":"西柚", "url":"http://172.18.88.3:8080"}
+    ]);
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let marker = fixture
+        .store
+        .data_dir
+        .join("services-shenzhen-v1.0.9.applied");
+    if marker.exists() {
+        fs::remove_file(&marker).unwrap();
+    }
+    let view = fixture.store.view().unwrap();
+    assert_eq!(view.services.len(), 3);
+    assert_eq!(view.services[0].name, "我的服务");
+    assert_eq!(view.services[1].url, "http://172.18.88.3:8080/v1");
+    assert_eq!(view.services[2].name, "西柚深圳");
+    assert_eq!(view.services[2].url, "http://172.18.86.94:8080/v1");
+    assert_eq!(
+        fixture
+            .store
+            .connection_url(Some("http://172.18.86.94:8080/"))
+            .unwrap(),
+        "http://172.18.86.94:8080/v1"
+    );
+    let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored[0], original[0]);
+    assert_eq!(stored[1], original[1]);
+    assert_eq!(
+        fs::read(fixture.store.data_dir.join("settings.json")).unwrap(),
+        before_settings
+    );
+    let after = fs::read(&path).unwrap();
+    fixture.store.view().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), after);
+    // 已完成补齐后仍允许用户自行移除，后续启动不再次强加。
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    assert_eq!(fixture.store.view().unwrap().services.len(), 2);
+}
+
+#[test]
+// 验证同名或等价地址已存在时不重复添加，也不改写用户维护的服务项目。
+fn shenzhen_service_upgrade_respects_existing_name_or_address() {
+    for entry in [
+        json!({"name":"深圳自定义名称", "url":"http://172.18.86.94:8080/v1/"}),
+        json!({"name":"西柚深圳", "url":"https://custom.test/v1"}),
+    ] {
+        let fixture = Fixture::new("");
+        fs::create_dir_all(&fixture.store.data_dir).unwrap();
+        let path = fixture.store.data_dir.join("services.json");
+        let original = serde_json::to_vec(&json!([entry])).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert_eq!(fixture.store.view().unwrap().services.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+// 验证损坏的清单不会消耗升级标记，修复后仍能补齐深圳服务。
+fn shenzhen_service_upgrade_waits_for_valid_configuration() {
+    let fixture = Fixture::new("");
+    fs::create_dir_all(&fixture.store.data_dir).unwrap();
+    let path = fixture.store.data_dir.join("services.json");
+    let marker = fixture
+        .store
+        .data_dir
+        .join("services-shenzhen-v1.0.9.applied");
+    fs::write(&path, "invalid JSON").unwrap();
+    assert!(fixture.store.view().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid JSON");
+    assert!(!marker.exists());
+    fs::write(&path, r#"[{"name":"旧服务","url":"https://legacy.test"}]"#).unwrap();
+    let view = fixture.store.view().unwrap();
+    assert_eq!(view.services.len(), 2);
+    assert_eq!(view.services[1].url, "http://172.18.86.94:8080/v1");
+    assert!(marker.is_file());
+}
+
+#[test]
+// 验证升级标记无法读取时明确失败，不在状态未知时覆盖服务清单。
+fn shenzhen_service_upgrade_reports_marker_read_failure() {
+    let fixture = Fixture::new("");
+    fs::create_dir_all(&fixture.store.data_dir).unwrap();
+    let path = fixture.store.data_dir.join("services.json");
+    let original = r#"[{"name":"旧服务","url":"https://legacy.test"}]"#;
+    fs::write(&path, original).unwrap();
+    fs::create_dir(
+        fixture
+            .store
+            .data_dir
+            .join("services-shenzhen-v1.0.9.applied"),
+    )
+    .unwrap();
+    assert!(fixture.store.view().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+// 验证升级按原文保留未知字段的大整数与高精度小数，避免重序列化损坏用户数据。
+fn shenzhen_service_upgrade_preserves_raw_numeric_fields() {
+    let fixture = Fixture::new("");
+    fs::create_dir_all(&fixture.store.data_dir).unwrap();
+    let path = fixture.store.data_dir.join("services.json");
+    let entry = r#"{"name":"自定义","url":"https://custom.test","id":18446744073709551617,"weight":0.12345678901234567890123456789}"#;
+    fs::write(&path, format!("[{entry}]")).unwrap();
+    assert_eq!(fixture.store.view().unwrap().services.len(), 2);
+    let stored = fs::read_to_string(&path).unwrap();
+    let entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&stored).unwrap();
+    assert_eq!(entries[0].get(), entry);
 }
