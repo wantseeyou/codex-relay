@@ -21,9 +21,12 @@ pub struct Model {
     /// 是否显示在 Codex 模型列表中。
     #[serde(default)]
     pub selected: bool,
-    /// 写入目录的图片输入能力，上游声明优先于 GPT 默认值。
+    /// 写入目录的有效图片输入能力，手动选择优先，GPT 默认启用。
     #[serde(default)]
     pub image_input: bool,
+    /// 用户明确选择的图片能力；空值采用 GPT 默认值或非 GPT 的已知能力。
+    #[serde(default)]
+    pub image_input_override: Option<bool>,
     /// 图片能力是否已由接口、已有配置或默认规则确定。
     #[serde(default)]
     pub image_capability_known: bool,
@@ -197,6 +200,7 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
             selected: false,
             image_input: modalities
                 .is_some_and(|items| items.iter().any(|value| value.as_str() == Some("image"))),
+            image_input_override: None,
             image_capability_known: modalities.is_some(),
             context_window: row
                 .get("context_window")
@@ -318,15 +322,15 @@ pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     if model.display_name.is_empty() {
         model.display_name = model.id.clone();
     }
-    if model.id.starts_with("gpt-") {
-        if model.tool_mode.is_none() {
-            model.tool_mode = Some("code_mode_only".into());
-        }
-        // 公司 GPT 默认允许原生生图所需的图片输入；上游的仅文字声明已优先保留。
-        if !model.image_capability_known {
-            model.image_input = true;
-            model.image_capability_known = true;
-        }
+    if model.id.starts_with("gpt-") && model.tool_mode.is_none() {
+        model.tool_mode = Some("code_mode_only".into());
+    }
+    // 手动勾选/取消优先于接口和历史目录，未操作的 GPT 默认启用；非 GPT 保留已知能力。
+    model.image_input = model
+        .image_input_override
+        .unwrap_or_else(|| model.id.starts_with("gpt-") || model.image_input);
+    if model.image_input_override.is_some() || model.id.starts_with("gpt-") {
+        model.image_capability_known = true;
     }
 }
 

@@ -682,6 +682,10 @@ impl Store {
             if let Some(old) = previous.get(model.id.as_str()) {
                 models::inherit_metadata(model, old);
             }
+            // 只继承同一服务中用户明确保存的选择，旧目录的 text 不代表用户手动取消。
+            model.image_input_override = previous
+                .get(model.id.as_str())
+                .and_then(|old| old.image_input_override);
             models::complete_metadata(model, known.get(model.id.as_str()).copied());
         }
         // 接管旧版尚未管理的手工预算，避免第一次使用新选项就覆盖用户已有值。

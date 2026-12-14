@@ -244,8 +244,23 @@ select {
   display: flex;
   align-items: center;
   gap: 11px;
-  cursor: pointer;
   min-height: 46px;
+}
+.model-selection {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.model-image {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  cursor: pointer;
+  font-size: 12px;
 }
 .model-row:hover {
   background: var(--soft);

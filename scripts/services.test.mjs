@@ -28,6 +28,8 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   // 向列表追加模型或选项。
   append(...children) { this.children.push(...children); }
+  // 记录预览弹层打开状态，验证提交参数后正常显示结果。
+  showModal() { this.open = true; }
   // 区分配置页内外控件，验证未授权配置不能操作。
   contains(element) { return this.id === "home-screen" && homeIds.has(element.id); }
   // 触发真实事件并等待异步 IPC 与界面更新结束。
@@ -40,14 +42,14 @@ const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>"
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
 // 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false } = {}) {
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [] } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
   const calls = [];
   let releaseCheck, releaseInstall, updateChannel;
   const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
   const installGate = new Promise((resolve) => { releaseInstall = resolve; });
-  const settings = { baseUrl, apiKey, models: [], defaultModel: "", advanced: {} };
+  const settings = { baseUrl, apiKey, models, defaultModel: models.find((model) => model.selected)?.id || "", advanced: { maxThreads: null } };
   const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
@@ -74,6 +76,7 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
         return;
       }
       if (command === "get_state") return structuredClone(view);
+      if (command === "preview_config") return { configPath: "/isolated/config.toml", content: "", changed: true };
       if (command === "verify_key") {
         if (failure) throw "Key 验证失败（HTTP 401）";
         return { settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
@@ -208,4 +211,43 @@ test("切换西柚深圳时清除旧 Key，新 Key 仅发往深圳地址", async
   await elements.get("key-form").fire("submit");
   assert.deepEqual(calls.filter((call) => call.command === "verify_key").at(-1).args,
     { baseUrl: "http://172.18.86.94:8080/v1", apiKey: "shenzhen-test-key" });
+});
+
+
+// 构造后端验证返回的模型状态，前端测试只验证真实控件和提交参数。
+function imageModel(id, enabled, override = null) {
+  return { id, selected: true, imageInput: enabled, imageInputOverride: override,
+    imageCapabilityKnown: true, reasoningLevels: [] };
+}
+
+test("图片开关独立于模型选择，GPT 可取消、其他模型可开启并提交覆盖值", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    imageModel("gpt-future", true), imageModel("other-text", false),
+  ] });
+  const rows = elements.get("model-list").children;
+  const gptImage = rows[0].children[1].children[0];
+  const otherImage = rows[1].children[1].children[0];
+  assert.equal(gptImage.checked, true);
+  assert.equal(otherImage.checked, false);
+  assert.equal(gptImage["aria-label"], "gpt-future 支持图片");
+  gptImage.checked = false; await gptImage.fire("change");
+  otherImage.checked = true; await otherImage.fire("change");
+  assert.equal(rows[0].children[0].children[0].checked, true);
+  assert.equal(rows[1].children[0].children[0].checked, true);
+  await elements.get("preview").fire("click");
+  const args = calls.find((call) => call.command === "preview_config").args;
+  assert.deepEqual(args.modelIds, ["gpt-future", "other-text"]);
+  assert.deepEqual(args.imageOverrides, { "gpt-future": false, "other-text": true });
+  assert.equal(elements.get("preview-dialog").open, true);
+});
+
+test("打开页面不把默认值变成手动覆盖，已有手动选择在重新渲染后仍提交", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    imageModel("gpt-default", true), imageModel("gpt-disabled", false, false),
+    imageModel("other-image", true, true),
+  ] });
+  assert.equal(elements.get("model-list").children[1].children[1].children[0].checked, false);
+  await elements.get("preview").fire("click");
+  assert.deepEqual(calls.find((call) => call.command === "preview_config").args.imageOverrides,
+    { "gpt-disabled": false, "other-image": true });
 });

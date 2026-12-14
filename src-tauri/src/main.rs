@@ -9,7 +9,10 @@ mod tests;
 mod updater;
 use config::{Advanced, ApplyResult, Preview, Settings, Store, Verification, View};
 use operation::{Progress, Snapshot};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 use tauri::ipc::Channel;
 use tauri::Manager;
 
@@ -74,6 +77,28 @@ fn selected_settings(
     Ok(settings)
 }
 
+// 仅覆盖已验证模型的图片能力，缺省参数兼容旧调用，预览与应用使用相同规则。
+fn apply_image_overrides(
+    settings: &mut Settings,
+    overrides: Option<BTreeMap<String, bool>>,
+) -> Result<(), String> {
+    let Some(overrides) = overrides else {
+        return Ok(());
+    };
+    let available: BTreeSet<_> = settings.models.iter().map(|model| &model.id).collect();
+    if overrides.keys().any(|id| !available.contains(id)) {
+        return Err("图片能力包含未知模型，请重新验证 Key".into());
+    }
+    for model in &mut settings.models {
+        if let Some(enabled) = overrides.get(&model.id) {
+            model.image_input_override = Some(*enabled);
+            model.image_input = *enabled;
+            model.image_capability_known = true;
+        }
+    }
+    Ok(())
+}
+
 // 预览最新配置的合并结果，凭证在本机后端脱敏后才返回界面。
 #[tauri::command]
 async fn preview_config(
@@ -84,9 +109,10 @@ async fn preview_config(
     default_model: String,
     default_reasoning: Option<String>,
     advanced: Advanced,
+    image_overrides: Option<BTreeMap<String, bool>>,
 ) -> Result<Preview, String> {
     let verified = session.settings.lock().await;
-    let settings = selected_settings(
+    let mut settings = selected_settings(
         verified.clone().ok_or("请先验证 API Key")?,
         &profile,
         model_ids,
@@ -94,6 +120,7 @@ async fn preview_config(
         default_reasoning,
         advanced,
     )?;
+    apply_image_overrides(&mut settings, image_overrides)?;
     store.preview(&profile, settings)
 }
 
@@ -107,10 +134,11 @@ async fn apply_config(
     default_model: String,
     default_reasoning: Option<String>,
     advanced: Advanced,
+    image_overrides: Option<BTreeMap<String, bool>>,
     on_progress: Channel<Snapshot>,
 ) -> Result<ApplyResult, String> {
     let mut verified = session.settings.lock().await;
-    let settings = selected_settings(
+    let mut settings = selected_settings(
         verified.clone().ok_or("请先验证 API Key")?,
         &profile,
         model_ids,
@@ -118,6 +146,7 @@ async fn apply_config(
         default_reasoning,
         advanced,
     )?;
+    apply_image_overrides(&mut settings, image_overrides)?;
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let mut progress = Progress::new(

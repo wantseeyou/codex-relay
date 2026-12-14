@@ -1,6 +1,6 @@
 [package]
 name = "codex-relay"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 description = "Codex 配置工具"
 

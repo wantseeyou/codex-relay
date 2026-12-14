@@ -294,8 +294,8 @@ fn unknown_gpt_is_usable_with_generic_image_and_code_mode_defaults() {
 }
 
 #[test]
-// 验证 GPT 窗口固定官方值，接口明确的其他能力仍保留。
-fn official_windows_override_upstream_limits_without_changing_other_capabilities() {
+// 验证 GPT 窗口固定官方值、图片默认启用，接口明确的推理与工具模式仍保留。
+fn official_windows_and_gpt_image_defaults_preserve_other_capabilities() {
     let fixture = Fixture::new("");
     let settings = fixture.verify(json!([{
         "id":"gpt-6-astra", "display_name":"公司 Astra", "context_window":128000,
@@ -310,7 +310,7 @@ fn official_windows_override_upstream_limits_without_changing_other_capabilities
     assert_eq!(model["display_name"], "公司 Astra");
     assert_eq!(model["context_window"], 272000);
     assert_eq!(model["max_context_window"], 872000);
-    assert_eq!(model["input_modalities"], json!(["text"]));
+    assert_eq!(model["input_modalities"], json!(["text", "image"]));
     assert_eq!(model["default_reasoning_level"], "high");
     assert_eq!(
         model["supported_reasoning_levels"]
@@ -353,7 +353,7 @@ fn explicit_empty_reasoning_levels_are_not_replaced_on_refresh() {
     fixture.apply("company", settings).unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6-astra"}]));
     assert!(refreshed.models[0].reasoning_levels.is_empty());
-    assert!(!refreshed.models[0].image_input);
+    assert!(refreshed.models[0].image_input);
 }
 
 #[test]
@@ -1119,7 +1119,7 @@ fn astra63_declared_reasoning_is_not_overridden() {
         settings.models[0].default_reasoning_level.as_deref(),
         Some("max")
     );
-    assert!(!settings.models[0].image_input);
+    assert!(settings.models[0].image_input);
     assert_eq!(settings.models[0].tool_mode.as_deref(), Some("direct"));
     fixture
         .apply("company", select(settings, "gpt-6.3-astra", Some("max")))
@@ -1284,4 +1284,156 @@ fn shenzhen_service_upgrade_preserves_raw_numeric_fields() {
     let stored = fs::read_to_string(&path).unwrap();
     let entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&stored).unwrap();
     assert_eq!(entries[0].get(), entry);
+}
+
+#[test]
+// 验证 GPT 的图片默认值覆盖缺失、空列表和旧文字目录，非 GPT 继续采用已知能力。
+fn image_defaults_cover_sparse_and_legacy_metadata() {
+    for row in [
+        json!({"id":"gpt-future"}),
+        json!({"id":"gpt-future", "input_modalities":[]}),
+        json!({"id":"gpt-future", "input_modalities":["text"]}),
+    ] {
+        let fixture = Fixture::new("");
+        let settings = select(fixture.verify(json!([row])), "gpt-future", None);
+        fixture.apply("company", settings).unwrap();
+        let mut catalog = fixture.catalog();
+        catalog["models"][0]["input_modalities"] = json!(["text"]);
+        let path = PathBuf::from(fixture.config()["model_catalog_json"].as_str().unwrap());
+        fs::write(path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+        let settings = fixture.verify(json!([{"id":"gpt-future"}]));
+        assert!(settings.models[0].image_input);
+        assert_eq!(settings.models[0].image_input_override, None);
+    }
+    let fixture = Fixture::new("");
+    let settings = fixture.verify(json!([
+        {"id":"other-unknown"},
+        {"id":"other-text", "input_modalities":["text"]},
+        {"id":"other-image", "input_modalities":["text","image"]}
+    ]));
+    assert!(
+        !settings
+            .models
+            .iter()
+            .find(|model| model.id == "other-unknown")
+            .unwrap()
+            .image_input
+    );
+    assert!(
+        !settings
+            .models
+            .iter()
+            .find(|model| model.id == "other-text")
+            .unwrap()
+            .image_input
+    );
+    assert!(
+        settings
+            .models
+            .iter()
+            .find(|model| model.id == "other-image")
+            .unwrap()
+            .image_input
+    );
+}
+
+#[test]
+// 验证手动开关进入实际目录并在重新打开、接口刷新后保持，官方配置不受影响。
+fn image_overrides_persist_and_control_generated_catalog() {
+    let fixture = Fixture::new("model = 'official-model'\n");
+    let mut settings = fixture.verify(json!([
+        {"id":"gpt-future", "input_modalities":["text","image"]},
+        {"id":"other-text", "input_modalities":["text"]}
+    ]));
+    crate::apply_image_overrides(
+        &mut settings,
+        Some([("gpt-future".into(), false), ("other-text".into(), true)].into()),
+    )
+    .unwrap();
+    settings
+        .models
+        .iter_mut()
+        .for_each(|model| model.selected = true);
+    settings.default_model = "gpt-future".into();
+    let before = fs::read(&fixture.store.config_path).unwrap();
+    let before_settings = fs::read(fixture.store.data_dir.join("settings.json")).unwrap();
+    fixture.store.preview("company", settings.clone()).unwrap();
+    assert_eq!(fs::read(&fixture.store.config_path).unwrap(), before);
+    assert_eq!(
+        fs::read(fixture.store.data_dir.join("settings.json")).unwrap(),
+        before_settings
+    );
+    fixture.apply("company", settings).unwrap();
+    let catalog = fixture.catalog();
+    assert_eq!(catalog["models"][0]["input_modalities"], json!(["text"]));
+    assert_eq!(
+        catalog["models"][1]["input_modalities"],
+        json!(["text", "image"])
+    );
+    let reopened = fixture.store.view().unwrap().settings;
+    assert_eq!(reopened.models[0].image_input_override, Some(false));
+    assert_eq!(reopened.models[1].image_input_override, Some(true));
+    for rows in [
+        json!([{"id":"gpt-future"}, {"id":"other-text"}]),
+        json!([{"id":"gpt-future", "input_modalities":["text","image"]},
+               {"id":"other-text", "input_modalities":["text"]}]),
+    ] {
+        let refreshed = fixture.verify(rows);
+        assert!(!refreshed.models[0].image_input);
+        assert!(refreshed.models[1].image_input);
+        fixture.apply("company", refreshed).unwrap();
+        assert_eq!(fixture.catalog(), catalog);
+    }
+    fixture.apply("official", reopened).unwrap();
+    assert_eq!(fixture.config()["model"], "official-model");
+    assert!(fixture.config().get("model_catalog_json").is_none());
+}
+
+#[test]
+// 验证无覆盖参数兼容旧调用、空覆盖不重置选择，未知模型和非布尔值被拒绝。
+fn image_override_validation_preserves_existing_contract() {
+    let fixture = Fixture::new("");
+    let mut settings = fixture.verify(json!([{"id":"gpt-future"}]));
+    crate::apply_image_overrides(&mut settings, Some([("gpt-future".into(), false)].into()))
+        .unwrap();
+    crate::apply_image_overrides(&mut settings, None).unwrap();
+    crate::apply_image_overrides(&mut settings, Some(Default::default())).unwrap();
+    assert_eq!(settings.models[0].image_input_override, Some(false));
+    assert!(crate::apply_image_overrides(
+        &mut settings,
+        Some([("gpt-future".into(), true), ("unknown".into(), true)].into())
+    )
+    .is_err());
+    assert!(!settings.models[0].image_input);
+    assert!(
+        serde_json::from_value::<std::collections::BTreeMap<String, bool>>(
+            json!({"gpt-future":"true"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+// 验证切换服务不会继承同名模型的手动图片选择。
+fn image_overrides_do_not_cross_services() {
+    let fixture = Fixture::new("");
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-future"}])),
+        "gpt-future",
+        None,
+    );
+    crate::apply_image_overrides(&mut settings, Some([("gpt-future".into(), false)].into()))
+        .unwrap();
+    fixture.apply("company", settings).unwrap();
+    let rows = models::parse_models(br#"{"data":[{"id":"gpt-future"}]}"#).unwrap();
+    let result = fixture
+        .store
+        .accept_verified_key(
+            "http://172.18.86.94:8080/v1".into(),
+            "another-test-key".into(),
+            rows,
+        )
+        .unwrap();
+    assert!(result.settings.models[0].image_input);
+    assert_eq!(result.settings.models[0].image_input_override, None);
 }

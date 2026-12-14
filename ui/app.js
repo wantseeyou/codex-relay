@@ -240,19 +240,21 @@ function renderSelection() {
     ? "默认模型：" +
       defaultModel +
       (imageReady
-        ? "。标有“支持图片”的模型可启用内置图片工具。"
+        ? "。图片能力按勾选结果写入，点击应用后生效。"
         : "。内置图片工具需要支持图片输入的模型。")
     : "请至少选择一个模型。";
   renderAdvanced();
 }
 
-// 在模型设置抽屉中生成模型复选框，能力仅作为说明。
+// 分别选择展示模型与图片输入能力，避免图片勾选误触模型选择。
 function renderModels() {
   const list = $("model-list");
   list.replaceChildren();
   settings.models.forEach((model) => {
-    const row = document.createElement("label");
+    const row = document.createElement("div");
     row.className = "model-row";
+    const selection = document.createElement("label");
+    selection.className = "model-selection";
     const check = document.createElement("input");
     check.type = "checkbox";
     check.checked = model.selected;
@@ -270,12 +272,23 @@ function renderModels() {
       ? model.id + " · 上下文窗口 " + model.contextWindow.toLocaleString()
       : model.id + " · 窗口未声明";
     copy.append(metadata);
-    if (model.imageInput || !model.imageCapabilityKnown) {
-      const capability = document.createElement("small");
-      capability.textContent = model.imageInput ? "支持图片" : "图片能力待确认";
-      copy.append(capability);
-    }
-    row.append(check, copy);
+    selection.append(check, copy);
+    const capability = document.createElement("label");
+    capability.className = "model-image";
+    const imageCheck = document.createElement("input");
+    imageCheck.type = "checkbox";
+    imageCheck.checked = model.imageInput;
+    imageCheck.setAttribute("aria-label", model.id + " 支持图片");
+    imageCheck.addEventListener("change", () => {
+      model.imageInput = imageCheck.checked;
+      model.imageInputOverride = imageCheck.checked;
+      model.imageCapabilityKnown = true;
+      renderSelection();
+    });
+    const imageLabel = document.createElement("span");
+    imageLabel.textContent = "支持图片";
+    capability.append(imageCheck, imageLabel);
+    row.append(selection, capability);
     list.append(row);
   });
   renderSelection();
@@ -379,7 +392,10 @@ function configSelection() {
     )
       throw new Error("请在模型列表中勾选高级选项使用的模型");
   }
-  return { profile, modelIds, defaultModel: settings.defaultModel, defaultReasoning: settings.defaultReasoning || null, advanced };
+  const imageOverrides = Object.fromEntries(settings.models
+    .filter((model) => model.imageInputOverride != null)
+    .map((model) => [model.id, model.imageInputOverride]));
+  return { profile, modelIds, imageOverrides, defaultModel: settings.defaultModel, defaultReasoning: settings.defaultReasoning || null, advanced };
 }
 
 // 从配置生成服务选项，保留清单外的旧地址，避免把已有 Key 自动发往新服务。
