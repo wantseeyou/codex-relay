@@ -41,7 +41,7 @@ pub struct Model {
     pub multi_agent_version: Option<String>,
     /// 模型 Ultra 模式下使用的子代理推理等级。
     pub multi_agent_reasoning_effort: Option<String>,
-    /// 模型支持的推理强度，接口声明优先。
+    /// 模型支持的推理强度，接口声明优先；6.3 Astra 固定补入 persistent。
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
     /// 区分未声明和明确不支持推理，避免空列表被旧配置覆盖。
@@ -323,7 +323,7 @@ pub fn has_legacy_astra_reasoning(model: &Model) -> bool {
         && model.default_reasoning_level.as_deref() == Some("medium")
 }
 
-// 按型号补全官方能力；6.3 Astra 的空档位延续旧版补全契约，不再维护手工列表。
+// 按型号补全官方能力；6.3 Astra 沿用空档位补全，并固定提供持续模式。
 pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     model.official_metadata = official.is_some();
     if let Some(official) = official {
@@ -332,6 +332,16 @@ pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
             model.reasoning_levels_known = false;
         }
         inherit_metadata(model, official);
+    }
+    // 6.3 Astra 固定提供持续模式，避免接口或旧目录的非空列表隐藏该选项；不改变原有档位和默认值。
+    if model.id == "gpt-6.3-astra"
+        && !model
+            .reasoning_levels
+            .iter()
+            .any(|level| level == "persistent")
+    {
+        model.reasoning_levels.push("persistent".into());
+        model.reasoning_levels_known = true;
     }
     if model.display_name.is_empty() {
         model.display_name = model.id.clone();

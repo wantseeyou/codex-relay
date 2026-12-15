@@ -672,7 +672,7 @@ impl Store {
                     && same_service
                     && (existing.contains_key(model.id.as_str())
                         || current_model == Some(model.id.as_str())));
-            // 旧版未记录来源：只升级旧兜底格式，当前接口声明和手工改过的目录仍优先。
+            // 旧版未记录来源：只升级旧兜底格式，当前接口和手工目录保留；持续模式在后续型号补全时固定追加。
             // 复验先保存设置、应用才替换目录；用待应用标记避免再次打开时被旧目录降级。
             let upgrade_legacy_reasoning = !model.reasoning_levels_known
                 && previous.get(model.id.as_str()).is_some_and(|old| {

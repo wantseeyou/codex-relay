@@ -6,7 +6,7 @@
 
 - `GET /v1/models` 返回 `data` 数组，条目至少含 `id`。
 - 对话使用 Codex 所需的 `POST /v1/responses` 及流式响应；不需要本地代理转换。
-- 模型可用名单始终取自此接口。建议在条目中提供 `input_modalities`、`context_window`、`max_context_window`、`supported_reasoning_levels`、`default_reasoning_level` 和 `tool_mode`。GPT 默认/最大上下文窗口仅使用精确匹配的官方参数，不采用接口或历史窗口；未知 GPT 等待手动更新官方表。其他能力接口声明优先，再补全当前目录、已保存配置和官方参数；除 6.3 Astra 沿用空档位补全规则外，上游或手工明确的空推理列表不会被补回；本工具旧版把未知档位写成空数组时，依照保存快照中的未知标记允许新的官方表补全。官方参数表随应用版本维护，已同步 OpenAI Codex `6c0cee502d`（2026-11-17），包含 GPT-6.2 Astra/Sol；6.3 Astra 单独按 `cb44e038f3`（2026-12-15 核对）补入。缺少声明的 GPT 模型默认启用图片输入和 `code_mode_only`，非 GPT 模型不强加这些默认值；仅文字模型应明确返回 `["text"]`，其他工具模式应返回 `direct` 或 `code_mode`。未知 GPT 窗口不设置，推理等级不猜测。默认推理强度取有效默认值，否则取支持集合中的 `medium` 或首项；没有声明时不填。
+- 模型可用名单始终取自此接口。建议在条目中提供 `input_modalities`、`context_window`、`max_context_window`、`supported_reasoning_levels`、`default_reasoning_level` 和 `tool_mode`。GPT 默认/最大上下文窗口仅使用精确匹配的官方参数，不采用接口或历史窗口；未知 GPT 等待手动更新官方表。其他能力接口声明优先，再补全当前目录、已保存配置和官方参数；`gpt-6.3-astra` 固定补入 `persistent`。除 6.3 Astra 沿用空档位补全规则外，上游或手工明确的空推理列表不会被补回；本工具旧版把未知档位写成空数组时，依照保存快照中的未知标记允许新的官方表补全。官方参数表随应用版本维护，已同步 OpenAI Codex `6c0cee502d`（2026-11-17），包含 GPT-6.2 Astra/Sol；6.3 Astra 单独按 `cb44e038f3`（2026-12-15 核对）补入。缺少声明的 GPT 模型默认启用图片输入和 `code_mode_only`，非 GPT 模型不强加这些默认值；仅文字模型应明确返回 `["text"]`，其他工具模式应返回 `direct` 或 `code_mode`。未知 GPT 窗口不设置，推理等级不猜测。默认推理强度取有效默认值，否则取支持集合中的 `medium` 或首项；没有声明时不填。
 
 ```json
 {
@@ -28,7 +28,7 @@
 
 模型目录和 Relay 设置使用 `persistent`；Codex 0.177.4 在 `POST /v1/responses` 中将其转换为 `reasoning.effort = "disabled"`。公司服务必须接受该值及对应语义，不能静默降为 `high` 或 `ultra`。本地持续执行无需官方账号，桌面入口另受客户端功能开关控制。
 
-6.3 Astra 缺失或空档位时从官方表补齐七档。若服务只支持部分档位，应明确返回非空 `supported_reasoning_levels`；该声明优先，不自动增加 `persistent`。历史六档迁移条件见 [README](../README.md)。
+`gpt-6.3-astra` 缺失或空档位时从官方表补齐七档；非空档位列表保留原有内容，并固定补入一次 `persistent`。服务接口、已有目录和保存设置均不能隐藏该型号的持续模式选项，其他型号仍遵循接口声明。此规则只开放客户端选项，公司服务仍需支持 `disabled`。历史六档迁移条件见 [README](../README.md)。
 
 ## 原生生成和改图
 

@@ -44,4 +44,4 @@ GPT-6.2 Astra/Sol 的官网 API 模型页列出 1050000 上下文、128000 最�
 
 推理档位、默认档位、多代理版本、工具模式和图片输入也保存在官方表中。GPT-6.2 Astra/Sol 均支持 `low`、`medium`、`high`、`xhigh`、`max`、`ultra`，默认 `low`；上游明确声明的其他能力仍优先。
 
-GPT-6.3 Astra 支持 `low / medium / high / xhigh / max / ultra / persistent`，默认 `low`，多代理版本 `v2`、子代理等级 `xhigh`、工具模式 `code_mode_only`。持续模式是客户端选项；Codex 0.177.4 发给 Responses API 的实际等级为 `disabled`。接口明确的非空档位优先，6.3 Astra 的空列表沿用历史补全规则，其他模型的明确空列表继续保留。
+GPT-6.3 Astra 支持 `low / medium / high / xhigh / max / ultra / persistent`，默认 `low`，多代理版本 `v2`、子代理等级 `xhigh`、工具模式 `code_mode_only`。持续模式是客户端选项；Codex 0.177.4 发给 Responses API 的实际等级为 `disabled`。6.3 Astra 的空列表沿用历史补全规则；非空列表保留原有档位和默认值，并固定补入一次 `persistent`，不受接口、当前目录或保存标记限制。此规则仅匹配 `gpt-6.3-astra`，其他型号及其明确空列表保持原规则。

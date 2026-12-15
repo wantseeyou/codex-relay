@@ -1130,14 +1130,17 @@ fn astra63_reasoning_choices_are_applied_and_validated() {
 }
 
 #[test]
-// 验证接口声明的非空档位和默认值优先，并保留该型号其他明确的能力声明。
-fn astra63_declared_reasoning_is_not_overridden() {
+// 验证 6.3 强制补入持续模式，仍保留接口原有档位、默认值和其他明确能力。
+fn astra63_declared_reasoning_keeps_defaults_and_adds_persistent() {
     let fixture = Fixture::new("");
     let settings = fixture.verify(
         json!([{"id":"gpt-6.3-astra", "supported_reasoning_levels":["high","max"],
         "default_reasoning_level":"max", "input_modalities":["text"], "tool_mode":"direct"}]),
     );
-    assert_eq!(settings.models[0].reasoning_levels, ["high", "max"]);
+    assert_eq!(
+        settings.models[0].reasoning_levels,
+        ["high", "max", "persistent"]
+    );
     assert_eq!(
         settings.models[0].default_reasoning_level.as_deref(),
         Some("max")
@@ -1148,7 +1151,10 @@ fn astra63_declared_reasoning_is_not_overridden() {
         .apply("company", select(settings, "gpt-6.3-astra", Some("max")))
         .unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
-    assert_eq!(refreshed.models[0].reasoning_levels, ["high", "max"]);
+    assert_eq!(
+        refreshed.models[0].reasoning_levels,
+        ["high", "max", "persistent"]
+    );
     assert_eq!(refreshed.default_reasoning.as_deref(), Some("max"));
 }
 
@@ -1787,8 +1793,8 @@ fn astra63_legacy_six_levels_upgrade_on_sparse_refresh() {
 }
 
 #[test]
-// 验证当前接口的明确六档、手工修改的目录和新版明确能力不被历史升级覆盖。
-fn astra63_legacy_upgrade_preserves_explicit_capabilities() {
+// 验证接口、手工目录和新版保存的档位只追加持续模式，不重置其他档位和选择。
+fn astra63_forces_persistent_from_api_catalog_and_saved_settings() {
     for scenario in ["api", "catalog", "new_saved"] {
         let fixture = Fixture::new("");
         let mut settings = select(
@@ -1817,23 +1823,38 @@ fn astra63_legacy_upgrade_preserves_explicit_capabilities() {
             json!([{"id":"gpt-6.3-astra"}])
         };
         let settings = fixture.verify(response);
-        assert!(!settings.models[0]
-            .reasoning_levels
-            .iter()
-            .any(|level| level == "persistent"));
+        let expected = if scenario == "catalog" {
+            vec!["high", "persistent"]
+        } else {
+            vec![
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent",
+            ]
+        };
+        assert_eq!(settings.models[0].reasoning_levels, expected);
+        assert_eq!(
+            settings.models[0].default_reasoning_level.as_deref(),
+            Some(if scenario == "catalog" {
+                "high"
+            } else {
+                "medium"
+            })
+        );
         assert_eq!(settings.default_reasoning.as_deref(), Some("high"));
         fixture.apply("company", settings).unwrap();
         let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
-        assert!(!refreshed.models[0]
-            .reasoning_levels
-            .iter()
-            .any(|level| level == "persistent"));
+        assert_eq!(refreshed.models[0].reasoning_levels, expected);
     }
 }
 
 #[test]
-// 验证应用后结束升级状态，用户再次明确设为六档时不被当作待替换的旧目录。
-fn astra63_applied_upgrade_does_not_override_later_catalog_edits() {
+// 验证应用后手工目录仍保留默认值，但移除持续模式后会在复验时重新补入。
+fn astra63_catalog_edits_keep_defaults_and_restore_persistent() {
     let fixture = Fixture::new("");
     let mut settings = select(
         fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
@@ -1855,10 +1876,89 @@ fn astra63_applied_upgrade_does_not_override_later_catalog_edits() {
         .to_string();
     fs::write(catalog_path, serde_json::to_vec(&legacy_catalog).unwrap()).unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
-    assert_eq!(refreshed.models[0].reasoning_levels.len(), 6);
+    assert_eq!(
+        refreshed.models[0].reasoning_levels,
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
+    );
     assert_eq!(
         refreshed.models[0].default_reasoning_level.as_deref(),
         Some("medium")
     );
     assert_eq!(refreshed.default_reasoning.as_deref(), Some("high"));
+}
+
+#[test]
+// 验证已标记官方能力且默认 low 的旧六档也补入持续模式，复验、重开和应用均不重复或丢失。
+fn astra63_persistent_is_forced_without_legacy_upgrade_flags() {
+    let fixture = Fixture::new("");
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+        "gpt-6.3-astra",
+        Some("low"),
+    );
+    settings.models[0]
+        .reasoning_levels
+        .retain(|level| level != "persistent");
+    assert!(settings.models[0].official_metadata);
+    assert_eq!(
+        settings.models[0].default_reasoning_level.as_deref(),
+        Some("low")
+    );
+    assert!(!settings.models[0].pending_reasoning_upgrade);
+    fixture.apply("company", settings).unwrap();
+
+    let expected = [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ];
+    let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    assert_eq!(settings.models[0].reasoning_levels, expected);
+    assert_eq!(settings.default_reasoning.as_deref(), Some("low"));
+    assert!(!settings.models[0].pending_reasoning_upgrade);
+    assert_eq!(
+        fixture.store.view().unwrap().settings.models[0].reasoning_levels,
+        expected
+    );
+
+    // 旧目录尚未应用且接口再次声明六档时，仍只补一次，不要求旧版迁移标记。
+    let response = json!([{"id":"gpt-6.3-astra",
+        "supported_reasoning_levels":["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default_reasoning_level":"low"}]);
+    let settings = fixture.verify(response.clone());
+    assert_eq!(settings.models[0].reasoning_levels, expected);
+    assert_eq!(
+        settings.models[0].default_reasoning_level.as_deref(),
+        Some("low")
+    );
+    let mut settings = select(settings, "gpt-6.3-astra", Some("persistent"));
+    settings.advanced.subagent_reasoning = Some("persistent".into());
+    fixture.apply("company", settings).unwrap();
+    let catalog = models::parse_catalog(&fixture.catalog().to_string()).unwrap();
+    assert_eq!(catalog[0].reasoning_levels, expected);
+    assert_eq!(fixture.config()["model_reasoning_effort"], "persistent");
+    assert_eq!(
+        fixture.config()["agents"]["default_subagent_reasoning_effort"],
+        "persistent"
+    );
+
+    let refreshed = fixture.verify(response);
+    assert_eq!(refreshed.models[0].reasoning_levels, expected);
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("persistent"));
+    assert_eq!(
+        refreshed.advanced.subagent_reasoning.as_deref(),
+        Some("persistent")
+    );
 }
