@@ -53,6 +53,8 @@ pub struct Advanced {
     pub tool_output_token_limit: Option<u32>,
     /// 公司服务支持 Responses V2 压缩时才启用。
     pub remote_compaction: bool,
+    /// 公司模式继续识别已有官方登录；默认关闭，不修改登录文件。
+    pub preserve_login: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -380,6 +382,10 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
     }
     models::apply_official_limits(&mut settings.models)?;
     if applying {
+        // 设置和新目录在同一应用事务中提交，清除复验期间的旧目录升级标记。
+        for model in &mut settings.models {
+            model.pending_reasoning_upgrade = false;
+        }
         if settings.api_key.is_empty() {
             return Err("请先填写 API Key".into());
         }
@@ -666,6 +672,29 @@ impl Store {
                     && same_service
                     && (existing.contains_key(model.id.as_str())
                         || current_model == Some(model.id.as_str())));
+            // 旧版未记录来源：只升级旧兜底格式，当前接口声明和手工改过的目录仍优先。
+            // 复验先保存设置、应用才替换目录；用待应用标记避免再次打开时被旧目录降级。
+            let upgrade_legacy_reasoning = !model.reasoning_levels_known
+                && previous.get(model.id.as_str()).is_some_and(|old| {
+                    let catalog = existing.get(model.id.as_str());
+                    (!old.official_metadata
+                        && models::has_legacy_astra_reasoning(old)
+                        && catalog
+                            .is_none_or(|catalog| models::has_legacy_astra_reasoning(catalog)))
+                        || (old.pending_reasoning_upgrade
+                            && catalog
+                                .is_some_and(|catalog| models::has_legacy_astra_reasoning(catalog)))
+                });
+            if upgrade_legacy_reasoning {
+                if let Some(official) = known.get(model.id.as_str()) {
+                    model.reasoning_levels = official.reasoning_levels.clone();
+                    model.reasoning_levels_known = true;
+                    model.pending_reasoning_upgrade = true;
+                    if model.default_reasoning_level.is_none() {
+                        model.default_reasoning_level = official.default_reasoning_level.clone();
+                    }
+                }
+            }
             // 当前目录优先于保存快照；先保留接口声明，空档位再交给型号兼容规则处理。
             if let Some(old) = existing.get(model.id.as_str()) {
                 let mut old = (*old).clone();
@@ -768,6 +797,12 @@ impl Store {
             saved.official_baseline = Some(doc.to_string());
         }
         if profile == "company" {
+            // Codex 会按强制 API 登录策略注销已有官方账号，不能在保留登录时继续沿用。
+            if saved.settings.advanced.preserve_login
+                && doc.get("forced_login_method").and_then(Item::as_str) == Some("api")
+            {
+                return Err("当前配置强制 API Key 登录，无法保留官方登录态。请先移除 forced_login_method = \"api\" 并在 Codex 完成官方登录，再开启此选项".into());
+            }
             for key in [
                 "openai_base_url",
                 "model_context_window",
@@ -862,7 +897,12 @@ impl Store {
             }
             provider.insert("base_url", value(&saved.settings.base_url));
             provider.insert("wire_api", value("responses"));
-            provider.insert("requires_openai_auth", value(false));
+            // Provider 独立 Key 优先于官方登录；此标记仅让客户端继续识别已有账号。
+            // 不删除 auth.json，关闭时恢复原有公司模式，避免丢失用户登录凭据。
+            provider.insert(
+                "requires_openai_auth",
+                value(saved.settings.advanced.preserve_login),
+            );
             provider.insert("experimental_bearer_token", value(&saved.settings.api_key));
             let capabilities = provider
                 .entry("capabilities")

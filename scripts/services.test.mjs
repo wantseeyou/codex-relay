@@ -30,6 +30,8 @@ class Element {
   append(...children) { this.children.push(...children); }
   // 记录预览弹层打开状态，验证提交参数后正常显示结果。
   showModal() { this.open = true; }
+  // 接受操作弹层的焦点管理，让应用按钮走完整的生产事件路径。
+  focus() {}
   // 区分配置页内外控件，验证未授权配置不能操作。
   contains(element) { return this.id === "home-screen" && homeIds.has(element.id); }
   // 触发真实事件并等待异步 IPC 与界面更新结束。
@@ -42,14 +44,14 @@ const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>"
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
 // 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [] } = {}) {
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null } } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
   const calls = [];
   let releaseCheck, releaseInstall, updateChannel;
   const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
   const installGate = new Promise((resolve) => { releaseInstall = resolve; });
-  const settings = { baseUrl, apiKey, models, defaultModel: models.find((model) => model.selected)?.id || "", advanced: { maxThreads: null } };
+  const settings = { baseUrl, apiKey, models, defaultModel: models.find((model) => model.selected)?.id || "", defaultReasoning, advanced };
   const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
@@ -77,6 +79,12 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
       }
       if (command === "get_state") return structuredClone(view);
       if (command === "preview_config") return { configPath: "/isolated/config.toml", content: "", changed: true };
+      if (command === "apply_config") {
+        settings.advanced = structuredClone(args.advanced);
+        settings.defaultReasoning = args.defaultReasoning;
+        settings.defaultModel = args.defaultModel;
+        return { view: { ...structuredClone(view), current: args.profile }, message: "配置已应用" };
+      }
       if (command === "verify_key") {
         if (failure) throw "Key 验证失败（HTTP 401）";
         return { settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
@@ -250,4 +258,97 @@ test("打开页面不把默认值变成手动覆盖，已有手动选择在重�
   await elements.get("preview").fire("click");
   assert.deepEqual(calls.find((call) => call.command === "preview_config").args.imageOverrides,
     { "gpt-disabled": false, "other-image": true });
+});
+
+
+test("保留登录态在高级选项的远程压缩下方，旧设置和新页面均默认不勾选", async () => {
+  const advancedHtml = html.split('id="advanced-options"')[1].split("</details>")[0];
+  assert.ok(advancedHtml.indexOf('id="remote-compaction"') < advancedHtml.indexOf('id="preserve-login"'));
+  assert.doesNotMatch(advancedHtml.match(/<input[^>]*id="preserve-login"[^>]*>/)[0], /\bchecked\b/);
+  assert.match(advancedHtml, /默认关闭/);
+  const { elements, calls } = await start({ apiKey: "test-key", models: [imageModel("gpt-future", true)] });
+  assert.equal(elements.get("preserve-login").checked, false);
+  assert.equal(elements.get("advanced-options").open, undefined);
+  await elements.get("preview").fire("click");
+  assert.notEqual(calls.find((call) => call.command === "preview_config").args.advanced.preserveLogin, true);
+});
+
+test("保留登录态与远程压缩独立，开启和取消都通过真实预览与应用事件提交", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [imageModel("gpt-future", true)],
+    advanced: { maxThreads: null, remoteCompaction: false, preserveLogin: false } });
+  elements.get("preserve-login").checked = true;
+  await elements.get("preserve-login").fire("change");
+  await elements.get("preview").fire("click");
+  let advanced = calls.find((call) => call.command === "preview_config").args.advanced;
+  assert.equal(advanced.preserveLogin, true);
+  assert.equal(advanced.remoteCompaction, false);
+  await elements.get("apply").fire("click");
+  assert.equal(calls.find((call) => call.command === "apply_config").args.advanced.preserveLogin, true);
+  assert.equal(elements.get("preserve-login").checked, true);
+  assert.equal(elements.get("operation-message").textContent, "配置已应用");
+  elements.get("remote-compaction").checked = true;
+  await elements.get("remote-compaction").fire("change");
+  elements.get("preserve-login").checked = false;
+  await elements.get("preserve-login").fire("change");
+  await elements.get("apply").fire("click");
+  advanced = calls.filter((call) => call.command === "apply_config").at(-1).args.advanced;
+  assert.equal(advanced.preserveLogin, false);
+  assert.equal(advanced.remoteCompaction, true);
+});
+
+test("保留登录态恢复已保存选择，模型重绘和同服务复验不重置；官方模式隐藏公司开关", async () => {
+  const { elements } = await start({ apiKey: "test-key", models: [imageModel("gpt-future", true)],
+    advanced: { maxThreads: null, preserveLogin: true } });
+  assert.equal(elements.get("preserve-login").checked, true);
+  await elements.get("default-model").fire("change");
+  assert.equal(elements.get("preserve-login").checked, true);
+  await elements.get("change-key").fire("click");
+  await elements.get("key-form").fire("submit");
+  assert.equal(elements.get("preserve-login").checked, true);
+  elements.get("profile").value = "official";
+  await elements.get("profile").fire("change");
+  assert.equal(elements.get("company-settings").hidden, true);
+});
+
+
+test("持续模式可选并通过预览、应用、复验保存，无需保留登录态", async () => {
+  const model = { ...imageModel("gpt-6.3-astra", true),
+    reasoningLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], defaultReasoningLevel: "low" };
+  const { elements, calls } = await start({ apiKey: "test-key", models: [model],
+    advanced: { maxThreads: null, preserveLogin: false } });
+  const reasoning = elements.get("default-reasoning");
+  assert.equal(reasoning.value, "");
+  assert.match(reasoning.children[0].textContent, /low/);
+  assert.equal(reasoning.children.at(-1).textContent, "持续模式（persistent）");
+  reasoning.value = "persistent";
+  await reasoning.fire("change");
+  const subagentReasoning = elements.get("subagent-reasoning");
+  subagentReasoning.value = "persistent";
+  await subagentReasoning.fire("change");
+  await elements.get("preview").fire("click");
+  await elements.get("apply").fire("click");
+  for (const command of ["preview_config", "apply_config"]) {
+    const args = calls.find((call) => call.command === command).args;
+    assert.equal(args.defaultReasoning, "persistent");
+    assert.equal(args.advanced.subagentReasoning, "persistent");
+    assert.equal(args.advanced.preserveLogin, false);
+  }
+  await elements.get("change-key").fire("click");
+  await elements.get("key-form").fire("submit");
+  assert.equal(reasoning.value, "persistent");
+  assert.equal(elements.get("preserve-login").checked, false);
+});
+
+test("重开恢复持续模式，切换到不支持的模型后清除选择", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", defaultReasoning: "persistent", models: [
+    { ...imageModel("gpt-6.3-astra", true), reasoningLevels: ["low", "persistent"] },
+    { ...imageModel("other-model", false), reasoningLevels: ["high"] },
+  ] });
+  assert.equal(elements.get("default-reasoning").value, "persistent");
+  elements.get("default-model").value = "other-model";
+  await elements.get("default-model").fire("change");
+  assert.equal(elements.get("default-reasoning").value, "");
+  assert.equal(elements.get("default-reasoning").children.some((option) => option.value === "persistent"), false);
+  await elements.get("preview").fire("click");
+  assert.equal(calls.find((call) => call.command === "preview_config").args.defaultReasoning, null);
 });

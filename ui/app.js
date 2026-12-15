@@ -231,7 +231,7 @@ function renderSelection() {
   const model = selected.find(model => model.id === defaultModel);
   const reasoning = $("default-reasoning");
   reasoning.replaceChildren(new Option("使用模型默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
-  (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level, level)));
+  (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level === "persistent" ? "持续模式（persistent）" : level, level)));
   if (!model?.reasoningLevels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
   reasoning.value = settings.defaultReasoning || "";
   $("model-count").textContent = "已选 " + selected.length + " 个";
@@ -337,7 +337,7 @@ function renderAdvanced() {
   const reasoning = $("subagent-reasoning");
   reasoning.replaceChildren(new Option("使用默认等级", ""));
   (model?.reasoningLevels || []).forEach((level) =>
-    reasoning.append(new Option(level, level)),
+    reasoning.append(new Option(level === "persistent" ? "持续模式（persistent）" : level, level)),
   );
   if (
     advanced.subagentReasoning &&
@@ -355,6 +355,7 @@ function renderAdvanced() {
   $("model-truncation-token-limit").value = advanced.modelTruncationTokenLimit ?? "";
   $("tool-output-token-limit").value = advanced.toolOutputTokenLimit ?? "";
   $("remote-compaction").checked = advanced.remoteCompaction;
+  $("preserve-login").checked = advanced.preserveLogin === true;
 }
 
 // 从当前界面提取统一的预览或应用参数。
@@ -529,6 +530,9 @@ $("tool-output-token-limit").addEventListener("input", () => {
 });
 $("remote-compaction").addEventListener("change", () => {
   settings.advanced.remoteCompaction = $("remote-compaction").checked;
+});
+$("preserve-login").addEventListener("change", () => {
+  settings.advanced.preserveLogin = $("preserve-login").checked;
 });
 $("apply").addEventListener("click", () => {
   if (busy) return;

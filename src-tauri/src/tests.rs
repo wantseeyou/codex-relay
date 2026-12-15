@@ -497,6 +497,10 @@ fn old_saved_settings_remain_compatible() {
             .unwrap()
             .remove("reasoningLevelsKnown");
         model.as_object_mut().unwrap().remove("toolMode");
+        model
+            .as_object_mut()
+            .unwrap()
+            .remove("pendingReasoningUpgrade");
     }
     fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let refreshed = fixture.verify(json!([{"id":settings.models[0].id}]));
@@ -1053,8 +1057,8 @@ fn service_transaction_recovery_preserves_verified_connection_and_restores_basel
 }
 
 #[test]
-// 验证 6.3 缺失或空档位时补齐六档，默认仍为 medium 且不推测上下文窗口。
-fn astra63_empty_reasoning_receives_manual_fallback() {
+// 验证 6.3 缺失或空档位沿用兼容规则，使用官方七档、默认值与精确窗口。
+fn astra63_empty_reasoning_receives_official_capabilities() {
     for row in [
         json!({"id":"gpt-6.3-astra"}),
         json!({"id":"gpt-6.3-astra", "supported_reasoning_levels":[]}),
@@ -1063,31 +1067,50 @@ fn astra63_empty_reasoning_receives_manual_fallback() {
         let settings = fixture.verify(json!([row]));
         assert_eq!(
             settings.models[0].reasoning_levels,
-            ["low", "medium", "high", "xhigh", "max", "ultra"]
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
         );
         assert!(settings.models[0].reasoning_levels_known);
         let settings = select(settings, "gpt-6.3-astra", None);
         fixture.apply("company", settings).unwrap();
         let model = &fixture.catalog()["models"][0];
-        assert_eq!(model["default_reasoning_level"], "medium");
+        assert_eq!(model["default_reasoning_level"], "low");
         assert_eq!(
             model["supported_reasoning_levels"]
                 .as_array()
                 .unwrap()
                 .len(),
-            6
+            7
         );
-        assert!(model.get("context_window").is_none());
-        assert!(model.get("max_context_window").is_none());
+        assert_eq!(model["context_window"], 272000);
+        assert_eq!(model["max_context_window"], 872000);
+        assert_eq!(model["multi_agent_version"], "v2");
+        assert_eq!(model["multi_agent_reasoning_effort"], "xhigh");
+        assert_eq!(model["truncation_policy"]["limit"], 10000);
         assert!(fixture.config().get("model_reasoning_effort").is_none());
     }
 }
 
 #[test]
-// 验证六档均可写入真实配置，非法档位拒绝且不改动已保存配置。
-fn astra63_manual_reasoning_choices_are_applied_and_validated() {
+// 验证七档均可写入真实配置，非法档位拒绝且不改动已保存配置。
+fn astra63_reasoning_choices_are_applied_and_validated() {
     let fixture = Fixture::new("");
-    for effort in ["low", "medium", "high", "xhigh", "max", "ultra"] {
+    for effort in [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ] {
         let settings = select(
             fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
             "gpt-6.3-astra",
@@ -1154,7 +1177,7 @@ fn astra63_legacy_empty_catalog_is_completed_without_affecting_other_models() {
             .unwrap()
             .reasoning_levels
             .len(),
-        6
+        7
     );
     assert!(refreshed
         .models
@@ -1436,4 +1459,406 @@ fn image_overrides_do_not_cross_services() {
         .unwrap();
     assert!(result.settings.models[0].image_input);
     assert_eq!(result.settings.models[0].image_input_override, None);
+}
+
+#[test]
+// 验证新用户和缺少新字段的旧设置都默认不启用保留登录，非法值不会被当作开启。
+fn preserve_login_defaults_off_and_remains_compatible() {
+    assert!(!config::Settings::default().advanced.preserve_login);
+    assert!(
+        !serde_json::from_value::<config::Advanced>(json!({}))
+            .unwrap()
+            .preserve_login
+    );
+    for invalid in [json!(null), json!(1), json!("true")] {
+        assert!(serde_json::from_value::<config::Advanced>(json!({
+            "preserveLogin": invalid
+        }))
+        .is_err());
+    }
+    let fixture = Fixture::new("");
+    let settings = fixture.verify(json!([{"id":"gpt-6-astra"}]));
+    let path = fixture.store.data_dir.join("settings.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["settings"]["advanced"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preserveLogin");
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let settings = select(settings, "gpt-6-astra", None);
+    assert!(
+        !fixture
+            .store
+            .view()
+            .unwrap()
+            .settings
+            .advanced
+            .preserve_login
+    );
+    fixture.apply("company", settings).unwrap();
+    assert_eq!(
+        fixture.config()["model_providers"][config::PROVIDER]["requires_openai_auth"],
+        false
+    );
+}
+
+#[test]
+// 验证登录开关独立于远程压缩，预览不写文件，应用始终保留公司 Key 和原始登录文件。
+fn preserve_login_applies_and_previews_without_modifying_auth() {
+    for preserve in [false, true] {
+        for remote in [false, true] {
+            let fixture = Fixture::new("[mcp_servers.local]\ncommand = \"local-tool\"\n");
+            let auth_path = fixture.store.codex_home.join("auth.json");
+            let auth =
+                br#"{"tokens":{"access_token":"official-test-only"},"extra":"preserve-exactly"}"#;
+            fs::write(&auth_path, auth).unwrap();
+            let mut settings = select(
+                fixture.verify(json!([{"id":"gpt-6-astra"}])),
+                "gpt-6-astra",
+                None,
+            );
+            settings.advanced.preserve_login = preserve;
+            settings.advanced.remote_compaction = remote;
+            let original = fs::read(&fixture.store.config_path).unwrap();
+            let saved = fs::read(fixture.store.data_dir.join("settings.json")).unwrap();
+            let preview = fixture.store.preview("company", settings.clone()).unwrap();
+            let content: Value = toml_edit::de::from_str(&preview.content).unwrap();
+            let provider = &content["model_providers"][config::PROVIDER];
+            assert_eq!(provider["requires_openai_auth"], preserve);
+            assert!(!preview.content.contains("local-test-key"));
+            assert!(!preview.content.contains("official-test-only"));
+            assert_eq!(fs::read(&fixture.store.config_path).unwrap(), original);
+            assert_eq!(
+                fs::read(fixture.store.data_dir.join("settings.json")).unwrap(),
+                saved
+            );
+            assert!(!fixture.store.data_dir.join("models-a.json").exists());
+            assert!(!fixture.store.data_dir.join("session-backups").exists());
+            fixture.apply("company", settings).unwrap();
+            let config = fixture.config();
+            let provider = &config["model_providers"][config::PROVIDER];
+            assert_eq!(provider["requires_openai_auth"], preserve);
+            assert_eq!(provider["experimental_bearer_token"], "local-test-key");
+            assert_eq!(
+                provider["capabilities"]["remote_compaction"],
+                if remote { "v2" } else { "unsupported" }
+            );
+            assert_eq!(config["mcp_servers"]["local"]["command"], "local-tool");
+            assert_eq!(fs::read(&auth_path).unwrap(), auth);
+            assert_eq!(
+                fixture
+                    .store
+                    .view()
+                    .unwrap()
+                    .settings
+                    .advanced
+                    .preserve_login,
+                preserve
+            );
+            assert_eq!(
+                fixture
+                    .verify(json!([{"id":"gpt-6-astra"}]))
+                    .advanced
+                    .preserve_login,
+                preserve
+            );
+        }
+    }
+}
+
+#[test]
+// 验证取消保留登录恢复旧公司模式，切回官方还原原 Provider，登录文件始终不变。
+fn preserve_login_can_be_disabled_and_official_config_restored() {
+    let fixture = Fixture::new("model_provider = \"openai\"\nmodel = \"official-model\"\n[model_providers.custom]\nname = \"existing\"\nrequires_openai_auth = true\n");
+    let original = fixture.config();
+    let auth_path = fixture.store.codex_home.join("auth.json");
+    let auth = br#"{"auth_mode":"chatgpt","tokens":{"access_token":"official-test-only"}}"#;
+    fs::write(&auth_path, auth).unwrap();
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-6-astra"}])),
+        "gpt-6-astra",
+        None,
+    );
+    settings.advanced.preserve_login = true;
+    fixture.apply("company", settings.clone()).unwrap();
+    assert_eq!(
+        fixture.config()["model_providers"][config::PROVIDER]["requires_openai_auth"],
+        true
+    );
+    settings.advanced.preserve_login = false;
+    fixture.apply("company", settings.clone()).unwrap();
+    assert_eq!(
+        fixture.config()["model_providers"][config::PROVIDER]["requires_openai_auth"],
+        false
+    );
+    assert!(
+        !fixture
+            .store
+            .view()
+            .unwrap()
+            .settings
+            .advanced
+            .preserve_login
+    );
+    fixture.apply("official", settings).unwrap();
+    assert_eq!(fixture.config(), original);
+    assert_eq!(fs::read(auth_path).unwrap(), auth);
+}
+
+#[test]
+// 验证登录文件缺失或损坏时不创建、不解析或覆盖它，由用户先在 Codex 完成官方登录。
+fn preserve_login_does_not_create_or_repair_auth() {
+    for auth in [None, Some(b"not-json".as_slice())] {
+        let fixture = Fixture::new("");
+        let auth_path = fixture.store.codex_home.join("auth.json");
+        if let Some(bytes) = auth {
+            fs::write(&auth_path, bytes).unwrap();
+        }
+        let mut settings = select(
+            fixture.verify(json!([{"id":"gpt-6-astra"}])),
+            "gpt-6-astra",
+            None,
+        );
+        settings.advanced.preserve_login = true;
+        fixture.apply("company", settings).unwrap();
+        assert_eq!(fs::read(&auth_path).ok().as_deref(), auth);
+    }
+}
+
+#[test]
+// 验证强制 API 登录策略与保留官方登录冲突时明确拒绝，不改配置、设置或官方凭据。
+fn preserve_login_rejects_forced_api_login_without_writes() {
+    let fixture = Fixture::new("forced_login_method = \"api\"\n");
+    let settings = select(
+        fixture.verify(json!([{"id":"gpt-6-astra"}])),
+        "gpt-6-astra",
+        None,
+    );
+    let original = fs::read(&fixture.store.config_path).unwrap();
+    let saved = fs::read(fixture.store.data_dir.join("settings.json")).unwrap();
+    let mut enabled = settings.clone();
+    enabled.advanced.preserve_login = true;
+    assert!(fixture
+        .store
+        .preview("company", enabled.clone())
+        .err()
+        .unwrap()
+        .contains("forced_login_method"));
+    assert!(fixture
+        .apply("company", enabled)
+        .unwrap_err()
+        .contains("forced_login_method"));
+    assert_eq!(fs::read(&fixture.store.config_path).unwrap(), original);
+    assert_eq!(
+        fs::read(fixture.store.data_dir.join("settings.json")).unwrap(),
+        saved
+    );
+    assert!(!fixture.store.codex_home.join("auth.json").exists());
+    assert!(!fixture.store.data_dir.join("session-backups").exists());
+    fixture.apply("company", settings).unwrap();
+    assert_eq!(fixture.config()["forced_login_method"], "api");
+}
+
+#[test]
+// 验证接口和旧目录接受两种 persistent 表达，非法值不进入可选档位。
+fn persistent_reasoning_survives_api_and_catalog_parsing() {
+    for levels in [
+        json!(["high", "persistent", "disabled", "invalid"]),
+        json!([{"effort":"high"}, {"effort":"persistent"}, {"effort":"disabled"}, {}]),
+    ] {
+        let row = json!({"id":"company-model", "supported_reasoning_levels":levels,
+            "default_reasoning_level":"persistent"});
+        let models =
+            models::parse_models(&serde_json::to_vec(&json!({"data":[row]})).unwrap()).unwrap();
+        assert_eq!(models[0].reasoning_levels, ["high", "persistent"]);
+        assert_eq!(
+            models[0].default_reasoning_level.as_deref(),
+            Some("persistent")
+        );
+        let imported = models::parse_catalog(
+            &json!({"models":[{
+                "slug":"company-model", "supported_reasoning_levels":levels,
+                "default_reasoning_level":"persistent"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(imported[0].reasoning_levels, models[0].reasoning_levels);
+        assert_eq!(
+            imported[0].default_reasoning_level,
+            models[0].default_reasoning_level
+        );
+    }
+}
+
+#[test]
+// 验证持续模式从选择到落盘、重开复验均保持，公司认证和图片能力不要求登录。
+fn persistent_company_config_survives_reopen_without_login() {
+    let fixture = Fixture::new("");
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+        "gpt-6.3-astra",
+        Some("persistent"),
+    );
+    settings.advanced.subagent_reasoning = Some("persistent".into());
+    fixture.apply("company", settings).unwrap();
+    let config = fixture.config();
+    assert_eq!(config["model_reasoning_effort"], "persistent");
+    assert_eq!(
+        config["agents"]["default_subagent_reasoning_effort"],
+        "persistent"
+    );
+    assert_eq!(
+        config["model_providers"]["custom"]["requires_openai_auth"],
+        false
+    );
+    assert_eq!(
+        config["model_providers"]["custom"]["experimental_bearer_token"],
+        "local-test-key"
+    );
+    assert_eq!(config["features"]["image_generation"], true);
+    assert_eq!(
+        fixture.catalog()["models"][0]["input_modalities"],
+        json!(["text", "image"])
+    );
+    assert!(!fixture.store.codex_home.join("auth.json").exists());
+    let reopened = fixture.store.view().unwrap().settings;
+    assert_eq!(reopened.default_reasoning.as_deref(), Some("persistent"));
+    assert!(!reopened.advanced.preserve_login);
+    let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("persistent"));
+    assert_eq!(
+        refreshed.advanced.subagent_reasoning.as_deref(),
+        Some("persistent")
+    );
+    fixture.apply("company", refreshed).unwrap();
+    assert_eq!(fixture.config()["model_reasoning_effort"], "persistent");
+    let imported = models::parse_catalog(&fixture.catalog().to_string()).unwrap();
+    assert!(imported[0]
+        .reasoning_levels
+        .iter()
+        .any(|level| level == "persistent"));
+}
+
+#[test]
+// 验证旧自动六档在有无已应用目录时均可升级，保留用户选择并支持重复复验。
+fn astra63_legacy_six_levels_upgrade_on_sparse_refresh() {
+    for applied in [false, true] {
+        let fixture = Fixture::new("");
+        let mut settings = select(
+            fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+            "gpt-6.3-astra",
+            Some("ultra"),
+        );
+        let model = &mut settings.models[0];
+        model.official_metadata = false;
+        model.reasoning_levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
+            .map(str::to_string)
+            .to_vec();
+        model.default_reasoning_level = Some("medium".into());
+        if applied {
+            fixture.apply("company", settings).unwrap();
+        } else {
+            let path = fixture.store.data_dir.join("settings.json");
+            let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            saved["settings"] = serde_json::to_value(settings).unwrap();
+            fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        }
+        for _ in 0..2 {
+            let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+            assert!(settings.models[0]
+                .reasoning_levels
+                .iter()
+                .any(|level| level == "persistent"));
+            assert_eq!(
+                settings.models[0].default_reasoning_level.as_deref(),
+                Some("low")
+            );
+            assert_eq!(settings.default_reasoning.as_deref(), Some("ultra"));
+            // 复验会先保存设置而不应用目录，再次打开不能被尚未替换的六档目录降级。
+            let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+            assert!(settings.models[0]
+                .reasoning_levels
+                .iter()
+                .any(|level| level == "persistent"));
+            fixture.apply("company", settings).unwrap();
+        }
+    }
+}
+
+#[test]
+// 验证当前接口的明确六档、手工修改的目录和新版明确能力不被历史升级覆盖。
+fn astra63_legacy_upgrade_preserves_explicit_capabilities() {
+    for scenario in ["api", "catalog", "new_saved"] {
+        let fixture = Fixture::new("");
+        let mut settings = select(
+            fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+            "gpt-6.3-astra",
+            Some("high"),
+        );
+        let levels = json!(["low", "medium", "high", "xhigh", "max", "ultra"]);
+        settings.models[0].official_metadata = scenario == "new_saved";
+        settings.models[0].reasoning_levels = serde_json::from_value(levels.clone()).unwrap();
+        settings.models[0].default_reasoning_level = Some("medium".into());
+        fixture.apply("company", settings).unwrap();
+        if scenario == "catalog" {
+            let mut catalog = fixture.catalog();
+            catalog["models"][0]["supported_reasoning_levels"] = json!([{"effort":"high"}]);
+            catalog["models"][0]["default_reasoning_level"] = json!("high");
+            let path = fixture.config()["model_catalog_json"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            fs::write(path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+        }
+        let response = if scenario == "api" {
+            json!([{"id":"gpt-6.3-astra", "supported_reasoning_levels":levels}])
+        } else {
+            json!([{"id":"gpt-6.3-astra"}])
+        };
+        let settings = fixture.verify(response);
+        assert!(!settings.models[0]
+            .reasoning_levels
+            .iter()
+            .any(|level| level == "persistent"));
+        assert_eq!(settings.default_reasoning.as_deref(), Some("high"));
+        fixture.apply("company", settings).unwrap();
+        let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+        assert!(!refreshed.models[0]
+            .reasoning_levels
+            .iter()
+            .any(|level| level == "persistent"));
+    }
+}
+
+#[test]
+// 验证应用后结束升级状态，用户再次明确设为六档时不被当作待替换的旧目录。
+fn astra63_applied_upgrade_does_not_override_later_catalog_edits() {
+    let fixture = Fixture::new("");
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
+        "gpt-6.3-astra",
+        Some("high"),
+    );
+    settings.models[0].official_metadata = false;
+    settings.models[0].reasoning_levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        .map(str::to_string)
+        .to_vec();
+    settings.models[0].default_reasoning_level = Some("medium".into());
+    fixture.apply("company", settings).unwrap();
+    let legacy_catalog = fixture.catalog();
+    let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    fixture.apply("company", settings).unwrap();
+    let catalog_path = fixture.config()["model_catalog_json"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::write(catalog_path, serde_json::to_vec(&legacy_catalog).unwrap()).unwrap();
+    let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+    assert_eq!(refreshed.models[0].reasoning_levels.len(), 6);
+    assert_eq!(
+        refreshed.models[0].default_reasoning_level.as_deref(),
+        Some("medium")
+    );
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("high"));
 }

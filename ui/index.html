@@ -149,6 +149,13 @@
                 需公司服务支持 Responses V2
                 压缩协议。关闭时使用客户端摘要压缩，内置图片功能保持独立。
               </p>
+              <label class="remote-option">
+                <input id="preserve-login" type="checkbox" aria-describedby="preserve-login-hint" />
+                <span>保留登录态</span>
+              </label>
+              <p id="preserve-login-hint" class="hint">
+                默认关闭，持续模式无需开启。开启前请先在 Codex 登录，模型请求仍用公司 Key。已有 Free 登录会限制内置生图；关闭此项不会清除登录文件。
+              </p>
             </div>
           </details>
         </div>
@@ -220,7 +227,7 @@
       <button id="install-update" type="button" hidden>更新并重启 Relay</button>
     </section>
     <footer>
-      <span>Pty-Codex-Relay <small>1.0.10</small></span
+      <span>Pty-Codex-Relay <small>1.0.11</small></span
       ><button id="check-update" class="text-button" type="button">检查更新</button>
     </footer>
   </body>

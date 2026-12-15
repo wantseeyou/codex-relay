@@ -2,6 +2,57 @@
   "source": "openai/codex 6c0cee502d215e5df2dd9a303cf2e252229c9e12 codex-rs/models-manager/models.json",
   "data": [
     {
+      "id": "gpt-6.3-astra",
+      "source": "openai/codex cb44e038f36b16ccc2141c81b10e7dd42917e0da codex-rs/models-manager/models.json",
+      "display_name": "GPT-6.3-Astra",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "auto_compact_token_limit": null,
+      "default_reasoning_level": "low",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Fast responses with lighter reasoning"
+        },
+        {
+          "effort": "medium",
+          "description": "Balances speed and reasoning depth for everyday tasks"
+        },
+        {
+          "effort": "high",
+          "description": "Greater reasoning depth for complex problems"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra high reasoning depth for complex problems"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum reasoning depth for the hardest problems"
+        },
+        {
+          "effort": "ultra",
+          "description": "Maximum reasoning with automatic task delegation"
+        },
+        {
+          "effort": "persistent",
+          "description": "Keep working on long-running tasks"
+        }
+      ],
+      "input_modalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "multi_agent_version": "v2",
+      "multi_agent_reasoning_effort": "xhigh",
+      "tool_mode": "code_mode_only",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      }
+    },
+    {
       "id": "gpt-6.2-sol",
       "display_name": "GPT-6.2-Sol",
       "context_window": 500000,

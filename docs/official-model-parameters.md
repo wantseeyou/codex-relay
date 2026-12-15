@@ -1,6 +1,8 @@
 # 官方模型参数
 
-核对日期：2026-11-18。来源为 OpenAI Codex 提交 `6c0cee502d215e5df2dd9a303cf2e252229c9e12`（2026-11-17）的 [models.json](https://github.com/openai/codex/blob/6c0cee502d215e5df2dd9a303cf2e252229c9e12/codex-rs/models-manager/models.json)。
+2026-12-15 增补 GPT-6.3 Astra，来源为 OpenAI Codex 提交 `cb44e038f36b16ccc2141c81b10e7dd42917e0da` 的 [models.json](https://github.com/openai/codex/blob/cb44e038f36b16ccc2141c81b10e7dd42917e0da/codex-rs/models-manager/models.json)，在该模型条目的 `source` 中单独标注。其余模型保留原记录，不随本次刷新。
+
+其余参数核对日期：2026-11-18。来源为 OpenAI Codex 提交 `6c0cee502d215e5df2dd9a303cf2e252229c9e12`（2026-11-17）的 [models.json](https://github.com/openai/codex/blob/6c0cee502d215e5df2dd9a303cf2e252229c9e12/codex-rs/models-manager/models.json)。
 
 ## 窗口与截断
 
@@ -8,6 +10,7 @@
 
 | 模型 | 默认上下文窗口 | 最大上下文窗口 | 默认目录截断 |
 | --- | ---: | ---: | ---: |
+| `gpt-6.3-astra` | 272000 | 872000 | 10000 |
 | `gpt-6.2-sol` | 500000 | 872000 | 10000 |
 | `gpt-6.2-astra` | 272000 | 872000 | 10000 |
 | `gpt-6-astra` | 272000 | 872000 | 10000 |
@@ -40,3 +43,5 @@ GPT-6.2 Astra/Sol 的官网 API 模型页列出 1050000 上下文、128000 最�
 后续新增模型时手动从官方目录提取能力字段，更新 `src-tauri/assets/model-capabilities.json` 及其提交来源，再执行配置回归测试。上游仅决定当前 Key 可以选择哪些模型；未收录 GPT 不继承其他型号的窗口。
 
 推理档位、默认档位、多代理版本、工具模式和图片输入也保存在官方表中。GPT-6.2 Astra/Sol 均支持 `low`、`medium`、`high`、`xhigh`、`max`、`ultra`，默认 `low`；上游明确声明的其他能力仍优先。
+
+GPT-6.3 Astra 支持 `low / medium / high / xhigh / max / ultra / persistent`，默认 `low`，多代理版本 `v2`、子代理等级 `xhigh`、工具模式 `code_mode_only`。持续模式是客户端选项；Codex 0.177.4 发给 Responses API 的实际等级为 `disabled`。接口明确的非空档位优先，6.3 Astra 的空列表沿用历史补全规则，其他模型的明确空列表继续保留。

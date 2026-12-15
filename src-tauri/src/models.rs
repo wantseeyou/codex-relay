@@ -47,6 +47,9 @@ pub struct Model {
     /// 区分未声明和明确不支持推理，避免空列表被旧配置覆盖。
     #[serde(default)]
     pub reasoning_levels_known: bool,
+    /// 旧六档目录尚未应用替换；复验时保留升级结果，成功应用时清除。
+    #[serde(default)]
+    pub pending_reasoning_upgrade: bool,
     /// 工具调用模式，缺失时 GPT 使用 Code Mode，其他模型跟随客户端。
     #[serde(default)]
     pub tool_mode: Option<String>,
@@ -181,7 +184,15 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
                     })
                     .filter(|level| {
                         [
-                            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max",
+                            "ultra",
+                            "persistent",
                         ]
                         .contains(level)
                     })
@@ -228,6 +239,7 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
             reasoning_levels_known: row
                 .get("supported_reasoning_levels")
                 .is_some_and(Value::is_array),
+            pending_reasoning_upgrade: false,
             tool_mode: row
                 .get("tool_mode")
                 .and_then(Value::as_str)
@@ -304,20 +316,22 @@ pub fn inherit_metadata(model: &mut Model, previous: &Model) {
     }
 }
 
-// 按型号补全能力及 6.3 Astra 的手工档位；其他未知 GPT 不推测窗口或推理等级。
+// 识别 6.3 Astra 的旧六档兜底格式；来源仍需结合保存标记和本次接口声明判断。
+pub fn has_legacy_astra_reasoning(model: &Model) -> bool {
+    model.id == "gpt-6.3-astra"
+        && model.reasoning_levels == ["low", "medium", "high", "xhigh", "max", "ultra"]
+        && model.default_reasoning_level.as_deref() == Some("medium")
+}
+
+// 按型号补全官方能力；6.3 Astra 的空档位延续旧版补全契约，不再维护手工列表。
 pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     model.official_metadata = official.is_some();
     if let Some(official) = official {
+        // 只有 6.3 Astra 沿用空列表可补全的兼容规则，其他型号的明确空列表仍有约束力。
+        if model.id == "gpt-6.3-astra" && model.reasoning_levels.is_empty() {
+            model.reasoning_levels_known = false;
+        }
         inherit_metadata(model, official);
-    }
-    // 6.3 Astra 的接口和旧目录可能缺失档位，按手工兼容规则补齐；已有非空列表保持原值。
-    // 此规则独立于官方参数表，只补推理档位，不继承其他型号的上下文窗口。
-    if model.id == "gpt-6.3-astra" && model.reasoning_levels.is_empty() {
-        model.reasoning_levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
-            .map(str::to_string)
-            .to_vec();
-        model.reasoning_levels_known = true;
-        model.default_reasoning_level.get_or_insert("medium".into());
     }
     if model.display_name.is_empty() {
         model.display_name = model.id.clone();
