@@ -56,6 +56,9 @@
         <path d="M3 3l6 6m0-5v5H4m17 12-6-6m0 5v-5h5M3 21l6-6m0 5v-5H4M21 3l-6 6m0-5v5h5"/>
       </symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+      <symbol id="account" viewBox="0 0 24 24">
+        <circle cx="12" cy="8" r="4"/><path d="M4.5 21v-1a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v1"/>
+      </symbol>
     </svg>
     <main>
       <aside id="sidebar" hidden>
@@ -78,7 +81,7 @@
           </button>
         </div>
         <div id="update-panel" aria-label="软件更新">
-          <button id="check-update" type="button"><svg><use href="#download"/></svg>检查更新<small>1.0.13</small></button>
+          <button id="check-update" type="button"><svg><use href="#download"/></svg>检查更新<small>1.0.14</small></button>
           <p id="update-status" role="status" aria-live="polite">正在检查更新…</p>
           <button id="install-update" class="primary" type="button" hidden>更新并重启 Relay</button>
         </div>
@@ -174,14 +177,56 @@
                 <input id="preserve-login" type="checkbox" aria-describedby="preserve-login-hint" />保留登录态
               </label>
               <p id="preserve-login-hint" class="hint">
-                默认关闭，持续模式无需开启。开启前请先在 Codex 登录，模型请求仍用公司 Key。Free 登录会限制内置生图；关闭此项不会清除登录文件。
+                默认关闭。要在 Codex 显示 Fast 闪电按钮，请先登录有权限的 ChatGPT 账号，再开启此项。模型请求仍用公司 Key。持续模式无需开启，Free 账号会限制内置生图。关闭此项不会清除登录文件。
               </p>
             </div>
           </div>
-          <div id="official-hint" hidden>
-            <div class="connect-icon"><svg><use href="#globe"/></svg></div>
-            <h2>使用 Codex 官方服务</h2>
-            <p class="hint">应用后恢复切换前的官方配置。公司模型、速度和远程压缩设置仅用于公司配置。</p>
+          <div id="official-settings" hidden>
+            <div class="official-row">
+              <span class="setting-icon"><svg><use href="#account"/></svg></span>
+              <div class="account-info">
+                <h2>官方账号 <span id="account-name" dir="auto"></span></h2>
+                <p id="auth-hint" class="hint"></p>
+              </div>
+              <div class="actions">
+                <button id="export-auth" type="button" title="仅备份本人的 auth.json，含敏感登录凭据" disabled>
+                  <svg><use href="#download"/></svg>导出备份
+                </button>
+                <button id="import-auth" type="button" aria-describedby="auth-hint">
+                  <svg><use href="#download"/></svg>导入 auth.json
+                </button>
+              </div>
+            </div>
+            <form id="proxy-form" autocomplete="off" spellcheck="false" aria-labelledby="proxy-heading">
+              <div class="official-row">
+                <span class="setting-icon"><svg><use href="#plug"/></svg></span>
+                <div>
+                  <h2 id="proxy-heading">本地代理 <code>.env</code></h2>
+                  <p class="hint">公司和官方配置共用，保存后重启 Codex 生效。不改变系统代理。</p>
+                </div>
+                <button id="reload-proxy" class="text-button" type="button">重新读取</button>
+              </div>
+              <p id="proxy-error" role="alert" hidden></p>
+              <div class="fields">
+                <label>HTTP 代理 <code>HTTP_PROXY</code>
+                  <input id="HTTP_PROXY" placeholder="http://127.0.0.1:7890" />
+                </label>
+                <label>HTTPS 代理 <code>HTTPS_PROXY</code>
+                  <input id="HTTPS_PROXY" placeholder="http://127.0.0.1:7890" />
+                </label>
+                <label>通用代理 <code>ALL_PROXY</code>
+                  <input id="ALL_PROXY" placeholder="socks5://127.0.0.1:7891" />
+                </label>
+                <label>不走代理 <code>NO_PROXY</code>
+                  <input id="NO_PROXY" placeholder="localhost,127.0.0.1,::1" />
+                </label>
+              </div>
+              <div class="proxy-actions">
+                <p class="hint">留空移除对应变量。多个例外地址用英文逗号分隔。</p>
+                <span id="proxy-dirty" hidden>未保存</span>
+                <button id="save-proxy" type="submit" disabled>保存代理</button>
+              </div>
+            </form>
           </div>
         </section>
         <footer id="statusbar" hidden>

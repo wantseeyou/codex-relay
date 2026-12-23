@@ -2272,3 +2272,342 @@ fn upgrade_concurrency_keeps_explicit_company_limits() {
         assert_eq!(settings.advanced.max_threads, Some(expected));
     }
 }
+
+// 仅使用无效占位内容模拟 Codex 的登录文件结构，不依赖本机账号。
+const LOGIN_SAMPLE: &str = r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"sample.eyJuYW1lIjoiUmVsYXkifQ.example","access_token":"example-access","refresh_token":"example-refresh"},"extra":42}"#;
+
+#[test]
+// 页面只取得账号名称，优先用昵称，无昵称时兼容 Codex 的两种邮箱字段。
+fn official_account_exposes_only_the_local_display_name() {
+    use crate::official::read_account;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use tauri::Manager;
+    let fixture = Fixture::new("");
+    let auth = fixture.store.codex_home.join("auth.json");
+    let app = tauri::test::mock_builder()
+        .manage(fixture.store.clone())
+        .manage(crate::Session::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    tauri::async_runtime::block_on(async {
+        assert!(read_account(app.state(), app.state())
+            .await
+            .unwrap_err()
+            .contains("验证"));
+        *app.state::<crate::Session>().settings.lock().await = Some(config::Settings::default());
+        assert!(read_account(app.state(), app.state()).await.is_err());
+        for (claims, label) in [
+            (
+                json!({"name":" 示例账号 ", "email":"demo@example.invalid"}),
+                "示例账号",
+            ),
+            (
+                json!({"name":"", "email":"demo@example.invalid"}),
+                "demo@example.invalid",
+            ),
+            (
+                json!({"https://api.openai.com/profile":{"email":"me@example.invalid"}}),
+                "me@example.invalid",
+            ),
+            (json!({"name":"bad\nlabel"}), "已保存登录，未提供名称"),
+        ] {
+            let mut sample: Value = serde_json::from_str(LOGIN_SAMPLE).unwrap();
+            sample["tokens"]["id_token"] = json!(format!(
+                "sample.{}.example",
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            ));
+            fs::write(&auth, sample.to_string()).unwrap();
+            assert_eq!(read_account(app.state(), app.state()).await.unwrap(), label);
+        }
+        fs::write(
+            &fixture.store.config_path,
+            "cli_auth_credentials_store = 'keyring'",
+        )
+        .unwrap();
+        assert!(read_account(app.state(), app.state()).await.is_err());
+    });
+}
+
+#[test]
+// 只导出本人当前文件，取消、目标冲突、多账号或选址期间切换登录均不得产生意外备份。
+fn official_backup_is_private_exact_and_restorable() {
+    let fixture = Fixture::new("");
+    let store = &fixture.store;
+    let auth = store.codex_home.join("auth.json");
+    let dest = fixture._directory.path().join("auth-backup.json");
+    fs::write(&auth, LOGIN_SAMPLE).unwrap();
+    fs::write(store.codex_home.join(".env"), "NO_PROXY=localhost").unwrap();
+    store.backup_login(|_| None).unwrap();
+    assert!(!dest.exists());
+    store
+        .backup_login(|name| {
+            assert_eq!(name, Some("Relay"));
+            Some(dest.clone())
+        })
+        .unwrap();
+    assert_eq!(fs::read_to_string(&dest).unwrap(), LOGIN_SAMPLE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::write(&auth, "other").unwrap();
+    store.restore_login(&dest, |_| Ok(true)).unwrap();
+    assert_eq!(fs::read_to_string(&auth).unwrap(), LOGIN_SAMPLE);
+    fs::write(&dest, "previous").unwrap();
+    assert!(store.backup_login(|_| Some(dest.clone())).is_err());
+    assert_eq!(fs::read_to_string(dest).unwrap(), "previous");
+    assert!(store
+        .backup_login(|_| Some(store.config_path.clone()))
+        .is_err());
+    let stale = fixture._directory.path().join("stale.json");
+    assert!(store
+        .backup_login(|_| {
+            fs::write(&auth, LOGIN_SAMPLE.replace("42", "43")).unwrap();
+            Some(stale.clone())
+        })
+        .is_err());
+    let mut multi: Value = serde_json::from_str(LOGIN_SAMPLE).unwrap();
+    multi["other_sessions"] = json!([{}]);
+    fs::write(&auth, multi.to_string()).unwrap();
+    assert!(store
+        .backup_login(|_| Some(stale.clone()))
+        .unwrap_err()
+        .contains("多个账号"));
+    assert!(!stale.exists());
+}
+
+#[test]
+// 官方登录必须经过确认；保留原文和一份可恢复备份，重复导入不轮换备份。
+fn official_login_restores_only_after_confirmation() {
+    let fixture =
+        Fixture::new("cli_auth_credentials_store = 'file'\nforced_login_method = 'chatgpt'");
+    let store = &fixture.store;
+    let source = fixture._directory.path().join("auth.json");
+    let target = store.codex_home.join("auth.json");
+    let backup = store.codex_home.join("auth.relay-backup.json");
+    fs::write(&source, LOGIN_SAMPLE).unwrap();
+    store.restore_login(&source, |exists| Ok(exists)).unwrap();
+    assert!(!target.exists());
+    store.restore_login(&source, |exists| Ok(!exists)).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), LOGIN_SAMPLE);
+    assert!(!backup.exists());
+    fs::write(&target, "previous").unwrap();
+    let result = store.restore_login(&source, |exists| Ok(exists)).unwrap();
+    assert!(!result.contains("example-access"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), LOGIN_SAMPLE);
+    store.restore_login(&source, |_| Ok(true)).unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "previous");
+    assert!(!store.data_dir.join("settings.json").exists());
+    assert!(!store.codex_home.join(".env").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+// 错误格式、登录策略冲突和写入中途变更都不能覆盖用户的登录。
+fn official_login_rejects_incompatible_or_stale_imports() {
+    let fixture = Fixture::new("");
+    let store = &fixture.store;
+    let source = fixture._directory.path().join("auth.json");
+    let target = store.codex_home.join("auth.json");
+    fs::write(&target, "initial").unwrap();
+    assert!(store.restore_login(&source, |_| Ok(true)).is_err());
+    for invalid in [
+        "{",
+        "[]",
+        r#"{"OPENAI_API_KEY":"example-private"}"#,
+        r#"{"auth_mode":"chatgpt","tokens":{}}"#,
+    ] {
+        fs::write(&source, invalid).unwrap();
+        let err = store.restore_login(&source, |_| Ok(true)).unwrap_err();
+        assert!(!err.contains("example-private"));
+    }
+    fs::write(&source, LOGIN_SAMPLE).unwrap();
+    for config in [
+        "model_provider = 'custom'",
+        "openai_base_url = 'https://example.invalid'",
+        "forced_login_method = 'api'",
+        "cli_auth_credentials_store = 'keyring'",
+        "cli_auth_credentials_store = 'auto'",
+        "cli_auth_credentials_store = 'ephemeral'",
+    ] {
+        fs::write(&store.config_path, config).unwrap();
+        assert!(store.restore_login(&source, |_| Ok(true)).is_err());
+        assert_eq!(fs::read_to_string(&store.config_path).unwrap(), config);
+    }
+    fs::write(&store.config_path, "").unwrap();
+    assert!(store
+        .restore_login(&source, |_| Err("客户端仍在运行".into()))
+        .is_err());
+    assert!(store
+        .restore_login(&source, |_| {
+            fs::write(&store.config_path, "model_provider = 'custom'").unwrap();
+            Ok(true)
+        })
+        .is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "initial");
+    fs::write(&store.config_path, "").unwrap();
+    assert!(store
+        .restore_login(&source, |_| {
+            fs::write(&target, "changed-during-dialog").unwrap();
+            Ok(true)
+        })
+        .is_err());
+    let lock = fs::File::create(store.codex_home.join("auth.lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(store
+        .restore_login(&source, |_| Ok(true))
+        .unwrap_err()
+        .contains("正在更新"));
+    drop(lock);
+    fs::create_dir(store.codex_home.join("auth.relay-backup.json")).unwrap();
+    assert!(store.restore_login(&source, |_| Ok(true)).is_err());
+    assert_eq!(fs::read_to_string(target).unwrap(), "changed-during-dialog");
+}
+
+#[test]
+// 在最新磁盘内容上只合并代理更新，保留行尾注释、大小写、换行、无关字段和当前登录。
+fn official_proxy_merges_edits_without_exposing_other_values() {
+    let fixture = Fixture::new("model_provider = 'custom'");
+    let store = &fixture.store;
+    let path = store.codex_home.join(".env");
+    let auth = store.codex_home.join("auth.json");
+    fs::write(&auth, "unchanged").unwrap();
+    let text = "# keep\r\nTOKEN=hidden\r\nexport http_proxy = 'http://localhost:8' # local\r\nHTTPS_PROXY=http://localhost:9\r\nNO_PROXY=localhost,127.0.0.1,::1\r\n";
+    fs::write(&path, text).unwrap();
+    let saved = store.proxy_settings(None).unwrap();
+    assert_eq!(saved.len(), 4);
+    assert!(!serde_json::to_string(&saved).unwrap().contains("hidden"));
+    assert_eq!(saved["HTTP_PROXY"], "http://localhost:8");
+    assert_eq!(saved["ALL_PROXY"], "");
+    let mut next = saved.clone();
+    next.insert("HTTP_PROXY".into(), "http://127.0.0.1:7890".into());
+    next.insert("HTTPS_PROXY".into(), String::new());
+    next.insert("ALL_PROXY".into(), "socks5h://[::1]:1080".into());
+    next.insert(
+        "NO_PROXY".into(),
+        "localhost, ::1,*.example.org,10.0.0.0/8".into(),
+    );
+    fs::write(&path, format!("{text}OTHER=preserved")).unwrap();
+    store.proxy_settings(Some((&saved, &next))).unwrap();
+    assert_eq!(store.proxy_settings(None).unwrap(), next);
+    let actual = fs::read_to_string(&path).unwrap();
+    assert!(actual.starts_with("# keep\r\nTOKEN=hidden\r\nexport http_proxy = "));
+    assert!(actual.contains(" # local\r\n"));
+    assert!(actual.contains("OTHER=preserved\r\n"));
+    assert!(!actual.contains("HTTPS_PROXY"));
+    assert_eq!(fs::read_to_string(auth).unwrap(), "unchanged");
+    assert_eq!(fixture.config()["model_provider"], "custom");
+    assert!(store
+        .proxy_settings(Some((&saved, &saved)))
+        .unwrap_err()
+        .contains("重新读取"));
+    assert_eq!(fs::read_to_string(path).unwrap(), actual);
+}
+
+#[test]
+// 代理读取和保存都必须经过验证；缺失时按需创建，清空后重新读取为空。
+fn official_proxy_commands_require_verification_and_round_trip() {
+    use tauri::Manager;
+    let fixture = Fixture::new("");
+    let path = fixture.store.codex_home.join(".env");
+    let app = tauri::test::mock_builder()
+        .manage(fixture.store.clone())
+        .manage(crate::Session::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    tauri::async_runtime::block_on(async {
+        use crate::official::{read_proxy, save_proxy};
+        assert!(read_proxy(app.state(), app.state()).await.is_err());
+        assert!(save_proxy(
+            app.state(),
+            app.state(),
+            Default::default(),
+            Default::default()
+        )
+        .await
+        .is_err());
+        *app.state::<crate::Session>().settings.lock().await = Some(config::Settings::default());
+        let blank = read_proxy(app.state(), app.state()).await.unwrap();
+        assert!(!path.exists());
+        let mut next = blank.clone();
+        next.insert("HTTPS_PROXY".into(), "https://localhost:9876".into());
+        save_proxy(app.state(), app.state(), blank.clone(), next.clone())
+            .await
+            .unwrap();
+        assert_eq!(read_proxy(app.state(), app.state()).await.unwrap(), next);
+        save_proxy(app.state(), app.state(), next, blank.clone())
+            .await
+            .unwrap();
+        assert_eq!(read_proxy(app.state(), app.state()).await.unwrap(), blank);
+        assert_eq!(fs::read_to_string(path).unwrap(), "");
+    });
+}
+
+#[test]
+// 代理 URL 带凭据、重复项、多行值和变量注入均拒绝，错误不包含文件正文。
+fn official_proxy_rejects_unsafe_inputs() {
+    let fixture = Fixture::new("");
+    let store = &fixture.store;
+    let path = store.codex_home.join(".env");
+    let blank = store.proxy_settings(None).unwrap();
+    for (key, value) in [
+        ("HTTP_PROXY", "http://user:example-private@localhost:8"),
+        ("HTTP_PROXY", "http://localhost:99999"),
+        ("ALL_PROXY", "file:///tmp/proxy"),
+        ("HTTPS_PROXY", "http://localhost:8\nOTHER=example-private"),
+        ("NO_PROXY", "localhost\r\nOTHER=example-private"),
+        ("OTHER", "unexpected"),
+    ] {
+        let mut next = blank.clone();
+        next.insert(key.into(), value.into());
+        let err = store.proxy_settings(Some((&blank, &next))).unwrap_err();
+        assert!(!err.contains("example-private"));
+        assert!(!path.exists());
+    }
+    for text in [
+        "HTTP_PROXY=http://user:example-private@127.0.0.1:8",
+        "NO_PROXY=localhost\nno_proxy=127.0.0.1",
+        "OTHER='example-private\nHTTP_PROXY=http://localhost:8\n'",
+        "OTHER=\"example\\\"private\nHTTP_PROXY=http://localhost:8\n\"",
+        "ALL_PROXY=${PROXY}",
+    ] {
+        fs::write(&path, text).unwrap();
+        assert!(!store
+            .proxy_settings(None)
+            .unwrap_err()
+            .contains("example-private"));
+        assert!(store.proxy_settings(Some((&blank, &blank))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+// 不能用原子替换破坏已有的凭据或代理链接。
+fn official_files_do_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new("");
+    let store = &fixture.store;
+    let source = fixture._directory.path().join("auth.json");
+    fs::write(&source, LOGIN_SAMPLE).unwrap();
+    symlink(&source, store.codex_home.join("auth.json")).unwrap();
+    symlink(&source, store.codex_home.join(".env")).unwrap();
+    assert!(store.restore_login(&source, |_| Ok(true)).is_err());
+    assert!(store.proxy_settings(None).is_err());
+    assert_eq!(fs::read_to_string(source).unwrap(), LOGIN_SAMPLE);
+}

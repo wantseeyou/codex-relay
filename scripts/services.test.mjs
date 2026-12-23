@@ -55,7 +55,7 @@ const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>"
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
 // 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null } } = {}) {
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null }, current = "unconfigured", proxyError = null, saveError = null, account = "示例账号" } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
   const calls = [];
@@ -63,7 +63,8 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
   const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
   const installGate = new Promise((resolve) => { releaseInstall = resolve; });
   const settings = { baseUrl, apiKey, models, defaultModel: models.find((model) => model.selected)?.id || "", defaultReasoning, advanced };
-  const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
+  const view = { settings, services: list, servicesPath: "/isolated/services.json", current };
+  let proxy = { HTTP_PROXY: "http://127.0.0.1:7890", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "localhost,::1" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
       querySelectorAll: () => [...elements.values()], createElement: () => new Element(),
@@ -90,6 +91,25 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
         return;
       }
       if (command === "get_state") return structuredClone(view);
+      if (command === "read_proxy") {
+        if (proxyError) throw proxyError;
+        return structuredClone(proxy);
+      }
+      if (command === "save_proxy") {
+        if (saveError) throw saveError;
+        proxy = structuredClone(args.proxy);
+        return structuredClone(proxy);
+      }
+      if (command === "read_account") {
+        if (!account) throw "未找到本机 auth.json";
+        return account;
+      }
+      if (command === "import_auth") {
+        if (account) return "已取消导入，登录文件未修改";
+        account = "demo@example.invalid";
+        return "已导入";
+      }
+      if (command === "export_auth") return "已备份";
       if (command === "preview_config") return { configPath: "/isolated/config.toml", content: "", changed: true };
       if (command === "apply_config") {
         for (const model of settings.models) model.selected = args.modelIds.includes(model.id);
@@ -116,6 +136,91 @@ test("首次入口显示配置中的名称和地址", async () => {
   assert.equal(elements.get("service").value, services[0].url);
   assert.match(elements.get("service-address").textContent, /192\.168\.6\.97:8881/);
   assert.equal(elements.get("home-screen").hidden, true);
+});
+
+test("官方账号只在已应用官方配置后允许导入，页面不传递文件路径或登录内容", async () => {
+  const { calls, elements } = await start({ apiKey: "test-key", current: "company" });
+  assert.equal(calls.some(({ command }) => command === "read_proxy"), false);
+  await elements.get("profile-official").fire("click");
+  assert.equal(elements.get("official-settings").hidden, false);
+  assert.equal(elements.get("advanced-nav").disabled, true);
+  assert.equal(elements.get("import-auth").disabled, true);
+  await elements.get("import-auth").fire("click");
+  assert.equal(calls.some(({ command }) => command === "import_auth"), false);
+  await elements.get("apply").fire("click");
+  assert.equal(elements.get("import-auth").disabled, false);
+  await elements.get("import-auth").fire("click");
+  assert.deepEqual(calls.at(-2), { command: "import_auth", args: {} });
+  assert.equal(calls.at(-1).command, "read_account");
+  assert.equal(elements.get("account-name").textContent, "示例账号");
+  assert.match(elements.get("feedback").textContent, /已取消/);
+  await elements.get("profile-company").fire("click");
+  assert.equal(elements.get("official-settings").hidden, true);
+  assert.equal(elements.get("import-auth").disabled, true);
+});
+
+test("无登录时不能备份，导入后同步显示名称；导出只调本地对话框，不传路径、凭据或代理", async () => {
+  const { calls, elements } = await start({ apiKey: "test-key", current: "official", account: null });
+  const button = elements.get("export-auth");
+  assert.equal(button.disabled, true);
+  assert.match(elements.get("account-name").textContent, /未找到/);
+  await button.fire("click");
+  assert.equal(calls.some(({ command }) => command === "export_auth"), false);
+  await elements.get("import-auth").fire("click");
+  assert.equal(elements.get("account-name").textContent, "demo@example.invalid");
+  assert.equal(button.disabled, false);
+  await button.fire("click");
+  assert.deepEqual(calls.at(-2), { command: "export_auth", args: {} });
+  assert.equal(elements.get("feedback").textContent, "已备份");
+  await elements.get("change-key").fire("click");
+  assert.equal(button.disabled, true);
+});
+
+test("本地代理保留未保存输入，预览与应用配置不夹带代理；单独保存后可重读", async () => {
+  const { calls, elements } = await start({ apiKey: "test-key", current: "official" });
+  const field = elements.get("HTTP_PROXY");
+  const form = elements.get("proxy-form");
+  assert.equal(field.value, "http://127.0.0.1:7890");
+  assert.equal(elements.get("save-proxy").disabled, true);
+  field.value = "http://localhost:7891";
+  await form.fire("input");
+  assert.equal(elements.get("save-proxy").disabled, false);
+  await elements.get("profile-company").fire("click");
+  await elements.get("profile-official").fire("click");
+  assert.equal(field.value, "http://localhost:7891");
+  await elements.get("preview").fire("click");
+  await elements.get("apply").fire("click");
+  assert.equal(calls.some(({ command }) => command === "save_proxy"), false);
+  assert.equal(JSON.stringify(calls).includes("http://localhost:7891"), false);
+  await form.fire("submit");
+  const save = calls.find(({ command }) => command === "save_proxy");
+  assert.equal(save.args.expected.HTTP_PROXY, "http://127.0.0.1:7890");
+  assert.equal(save.args.proxy.HTTP_PROXY, "http://localhost:7891");
+  assert.equal(save.args.proxy.NO_PROXY, "localhost,::1");
+  assert.equal(elements.get("save-proxy").disabled, true);
+  field.value = "";
+  await form.fire("input");
+  await elements.get("reload-proxy").fire("click");
+  assert.equal(field.value, "http://localhost:7891");
+  assert.equal(elements.get("proxy-dirty").hidden, true);
+});
+
+test("登录验证失败不读取代理；读取错误锁住保存，写入冲突保留草稿", async () => {
+  const opts = { apiKey: "test-key", current: "official" };
+  const locked = await start({ ...opts, failure: true });
+  assert.equal(locked.calls.some(({ command }) => ["read_proxy", "read_account"].includes(command)), false);
+  assert.equal(locked.elements.get("import-auth").disabled, true);
+  const failed = await start({ ...opts, proxyError: "代理读取失败" });
+  assert.equal(failed.elements.get("proxy-error").textContent, "代理读取失败");
+  assert.equal(failed.elements.get("HTTP_PROXY").disabled, true);
+  assert.equal(failed.elements.get("import-auth").disabled, false);
+  const { elements } = await start({ ...opts, saveError: "代理已被其他程序修改" });
+  elements.get("ALL_PROXY").value = "socks5://127.0.0.1:7891";
+  await elements.get("proxy-form").fire("input");
+  await elements.get("proxy-form").fire("submit");
+  assert.match(elements.get("feedback").textContent, /其他程序修改/);
+  assert.equal(elements.get("ALL_PROXY").value, "socks5://127.0.0.1:7891");
+  assert.equal(elements.get("save-proxy").disabled, false);
 });
 
 test("重开后向保存的服务自动复验而非默认服务", async () => {

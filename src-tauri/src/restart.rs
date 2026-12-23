@@ -2,11 +2,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-// 识别官方 CLI 和独立会话服务的发行文件名，排除本配置工具。
+// 识别官方客户端、CLI 和独立会话服务的发行文件名，排除本配置工具。
 #[cfg(any(target_os = "macos", test))]
 fn is_session_writer(name: &str) -> bool {
     let name = name.strip_suffix(".exe").unwrap_or(name);
-    name == "codex"
+    matches!(name, "codex" | "Codex")
         || name == "codex-app-server"
         || name.starts_with("codex-app-server-")
         || name.starts_with("codex-aarch64-")
@@ -95,8 +95,8 @@ impl Client {
         }
     }
 
-    // 拒绝与仍在写会话的独立 CLI 或编辑器后端并发迁移。
-    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
+    // 会话迁移与登录恢复前检查写入进程；仅使用 CLI 时不要求安装桌面版。
+    pub fn ensure_no_session_writers() -> Result<(), String> {
         let output = Command::new("/bin/ps")
             .args(["-axo", "comm="])
             .output()
@@ -172,9 +172,9 @@ impl Client {
         }
     }
 
-    // 拒绝在独立 CLI 或编辑器后端仍运行时改写历史。
-    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
-        Self::command("quiescent", &self.target).map(|_| ())
+    // 进程检查不依赖安装路径，也不会启动或关闭客户端。
+    pub fn ensure_no_session_writers() -> Result<(), String> {
+        Self::command("quiescent", "").map(|_| ())
     }
 
     // 使用先前记录的身份启动客户端并等待进程出现。
@@ -259,7 +259,7 @@ impl Client {
         Err("不支持的平台".into())
     }
     // 不允许未知平台写入会话。
-    pub fn ensure_no_session_writers(&self) -> Result<(), String> {
+    pub fn ensure_no_session_writers() -> Result<(), String> {
         Err("不支持的平台".into())
     }
     // 不在未知平台上执行启动操作。

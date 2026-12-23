@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
 mod models;
+mod official;
 mod operation;
 mod restart;
 mod sessions;
@@ -267,6 +268,11 @@ fn main() {
             get_state,
             lock_session,
             verify_key,
+            official::read_account,
+            official::export_auth,
+            official::import_auth,
+            official::read_proxy,
+            official::save_proxy,
             preview_config,
             apply_config,
             restart_codex,

@@ -198,8 +198,11 @@ fn private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// 用同目录临时文件原子替换，写入前限制文件权限。
-pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
+// 在目标目录准备私有临时文件，供原子替换与禁止覆盖的登录备份共用。
+pub(crate) fn private_temp(
+    path: &Path,
+    contents: &[u8],
+) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or("配置路径没有父目录")?;
     fs::create_dir_all(parent).map_err(|_| "无法创建文件目录")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建临时配置文件")?;
@@ -213,13 +216,19 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
     file.write_all(contents)
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| "配置写入失败，原文件未替换")?;
-    file.persist(path)
+    Ok(file)
+}
+
+// 只在内容完整写入后原子替换目标文件。
+pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
+    private_temp(path, contents)?
+        .persist(path)
         .map_err(|_| "无法替换配置文件，请检查权限或文件占用")?;
     Ok(())
 }
 
 // 区分文件缺失和读取失败，避免将损坏文件当作新配置覆盖。
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -459,6 +468,39 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
 }
 
 impl Store {
+    // 判断本机登录文件能否代表当前账号，避免把钥匙串模式遗留的旧文件当成当前登录。
+    pub(crate) fn file_login_profile(&self) -> Result<&'static str, String> {
+        let original = read_optional(&self.config_path)?;
+        let doc = parse(original.as_deref().unwrap_or_default())?;
+        if doc
+            .get("forced_login_method")
+            .is_some_and(|item| item.as_str() != Some("chatgpt"))
+        {
+            return Err("当前登录策略不允许使用 ChatGPT 账号，请先检查 forced_login_method".into());
+        }
+        if doc
+            .get("cli_auth_credentials_store")
+            .is_some_and(|item| item.as_str() != Some("file"))
+        {
+            return Err(
+                "当前不是文件登录模式，请在 Codex 管理账号（cli_auth_credentials_store）".into(),
+            );
+        }
+        Ok(if original.is_some() {
+            current(&doc)
+        } else {
+            "unconfigured"
+        })
+    }
+
+    // 只向已应用官方配置的 Codex 恢复账号，不改写用户的登录策略。
+    pub(crate) fn ensure_official_login(&self) -> Result<(), String> {
+        if self.file_login_profile()? != "official" {
+            return Err("请先应用官方配置，再导入 auth.json".into());
+        }
+        Ok(())
+    }
+
     // 为读取或写入操作取得跨进程锁，防止多个实例互相覆盖。
     pub(crate) fn lock(&self) -> Result<fs::File, String> {
         private_dir(&self.data_dir)?;
@@ -1108,7 +1150,7 @@ impl Store {
             progress.skip(1, "Codex 未运行，无需关闭；完成后保持关闭");
         }
         progress.step(2, "检查其他写入进程并取得会话写锁");
-        client.ensure_no_session_writers()?;
+        Client::ensure_no_session_writers()?;
         let _writer_guard = sessions::lock_idle_home(&self.codex_home)?;
         if sessions::has_pending(&self.data_dir)? {
             progress.step(3, "按备份恢复上次未完成的变更");

@@ -1,6 +1,6 @@
 [package]
 name = "codex-relay"
-version = "1.0.13"
+version = "1.0.14"
 edition = "2021"
 description = "Codex 配置工具"
 
@@ -21,6 +21,8 @@ sha2 = "0.10"
 zstd = "0.13"
 filetime = "0.2"
 tauri-plugin-updater = "2"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+base64 = "0.22.1"
 
 [dev-dependencies]
 tauri = { version = "2.11", features = ["test"] }

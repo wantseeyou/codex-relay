@@ -15,6 +15,9 @@ let currentProfile = "unconfigured";
 let profile = "company";
 let advancedOpen = false;
 let modelRows = [];
+const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+let savedProxy = null;
+let hasAccount = false;
 const modelControls = $("model-controls");
 let operation = null;
 let operationTrigger = null;
@@ -62,6 +65,7 @@ function renderAccess() {
   $("start-sessions").disabled =
     busy || !ready || !verified || !$("session-profile").value;
   $("close-operation").disabled = busy;
+  renderOfficialAccess();
   window.renderUpdaterAccess?.();
 }
 
@@ -302,7 +306,7 @@ function renderTiers(model) {
   renderChoices("default-reasoning", reasoning, settings.defaultReasoning || "",
     (value) => { settings.defaultReasoning = value; });
   const speeds = [["", "标准", "不指定额外速度档位"]];
-  if (tiers.includes("priority")) speeds.push(["priority", "Fast", "请求优先处理，加速取决于服务端"]);
+  if (tiers.includes("priority")) speeds.push(["priority", "Fast", "请求优先处理，实际提速由上游决定。Codex 闪电按钮还需要账号权限和「保留登录态」。"]);
   if (tiers.includes("ultrafast")) speeds.push(["ultrafast", "Ultrafast", "需服务端支持 Ultrafast"]);
   renderChoices("service-tier", speeds, settings.advanced.serviceTier || "",
     (value) => { settings.advanced.serviceTier = value; });
@@ -456,7 +460,8 @@ function renderProfile() {
   $("models-nav").setAttribute("aria-pressed", String(verified && !advancedOpen));
   $("advanced-nav").setAttribute("aria-pressed", String(verified && advancedOpen));
   $("company-settings").hidden = !company;
-  $("official-hint").hidden = company;
+  $("official-settings").hidden = company;
+  renderOfficialAccess();
   $("model-heading").hidden = advancedOpen;
   $("current-label").hidden = advancedOpen;
   $("advanced-heading").hidden = !advancedOpen;
@@ -465,6 +470,62 @@ function renderProfile() {
   $("model-count").hidden = !company;
   $("search-box").hidden = !company;
   $("advanced-options").hidden = !advancedOpen;
+}
+
+// 仅比较代理输入，不把本地代理和账号带入模型配置或公司请求。
+function proxyChanged() {
+  return savedProxy !== null && proxyKeys.some((key) => $(key).value !== savedProxy[key]);
+}
+
+// 账号只能在官方配置生效后导入；代理单独保存，切换配置不改变磁盘内容。
+function renderOfficialAccess() {
+  const locked = busy || !verified || profile !== "official";
+  const applied = currentProfile === "official";
+  $("import-auth").disabled = locked || !applied;
+  $("export-auth").disabled = locked || !hasAccount;
+  $("auth-hint").textContent = applied
+    ? "退出 Codex 后导入本人的登录备份，或直接在 Codex 中登录。"
+    : "先应用官方配置，再退出 Codex 并导入本人的备份。";
+  const dirty = proxyChanged();
+  for (const key of proxyKeys) $(key).disabled = locked || !savedProxy;
+  $("reload-proxy").disabled = locked;
+  $("reload-proxy").textContent = dirty ? "放弃修改并重读" : "重新读取";
+  $("save-proxy").disabled = locked || !dirty;
+  $("proxy-dirty").hidden = !dirty;
+}
+
+// 页面只接收本机账号名称，登录文件缺失时仍可导入本人备份。
+async function readAccount() {
+  const label = $("account-name");
+  try {
+    label.textContent = await invoke("read_account");
+    hasAccount = true;
+  } catch (error) {
+    label.textContent = typeof error === "string" ? error : "无法读取账号名称";
+    hasAccount = false;
+  }
+  label.title = label.textContent;
+  label.dataset.empty = String(!hasAccount);
+}
+
+// 回到官方页时同步当前账号，但不能用磁盘值覆盖尚未保存的代理输入。
+async function readOfficial() {
+  await readAccount();
+  if (!proxyChanged()) await readProxy();
+}
+
+// 从本机读取四个代理字段；加载失败不允许用空表单覆盖文件，也不阻止账号导入。
+async function readProxy() {
+  try {
+    savedProxy = await invoke("read_proxy");
+    for (const key of proxyKeys) $(key).value = savedProxy[key];
+    $("proxy-error").hidden = true;
+  } catch (error) {
+    $("proxy-error").textContent = typeof error === "string" ? error : "无法读取 Codex 的 .env";
+    $("proxy-error").hidden = false;
+    savedProxy = null;
+    for (const key of proxyKeys) $(key).value = "";
+  }
 }
 
 // 高级模型选项只采用本次验证返回的上游列表。
@@ -593,6 +654,7 @@ async function verify() {
   verified = true;
   advancedOpen = false;
   renderProfile();
+  if (profile === "official") await readOfficial();
   message("应用仅保存配置，重启 Codex 后生效。");
 }
 
@@ -663,9 +725,37 @@ for (const target of ["company", "official"]) {
     profile = target;
     advancedOpen = false;
     renderProfile();
-    message("已选择" + labels[profile] + "，点击应用后生效");
+    const status = "已选择" + labels[profile] + "，点击应用后生效";
+    if (profile === "official") perform(readOfficial, status);
+    else message(status);
   });
 }
+for (const action of ["import", "export"]) {
+  const button = $(action + "-auth");
+  button.addEventListener("click", () => {
+    if (button.disabled) return;
+    perform(async () => {
+      // 选择和确认在系统对话框完成，发生外部登录变化时也要刷新名称。
+      try {
+        message(await invoke(action + "_auth"));
+      } finally {
+        await readAccount();
+      }
+    }, action === "import" ? "请选择你自己的 auth.json…" : "请确认要备份的账号…");
+  });
+}
+$("reload-proxy").addEventListener("click", () => perform(readProxy, ""));
+$("proxy-form").addEventListener("input", renderOfficialAccess);
+$("proxy-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("save-proxy").disabled) return;
+  perform(async () => {
+    const proxy = Object.fromEntries(proxyKeys.map((key) => [key, $(key).value.trim()]));
+    savedProxy = await invoke("save_proxy", { expected: savedProxy, proxy });
+    for (const key of proxyKeys) $(key).value = savedProxy[key];
+    message("代理已保存到 .env，重启 Codex 后生效。", "success");
+  }, "正在保存本地代理…");
+});
 $("subagent-model").addEventListener("change", () => {
   settings.advanced.subagentModel = $("subagent-model").value || null;
   settings.advanced.subagentReasoning = null;
