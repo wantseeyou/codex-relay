@@ -26,8 +26,19 @@ class Element {
   setAttribute(name, value) { this[name] = value; }
   // 用生产脚本生成的选项替换当前控件内容。
   replaceChildren(...children) { this.children = children; }
-  // 向列表追加模型或选项。
-  append(...children) { this.children.push(...children); }
+  // 按 DOM 语义移动共享的更新栏、状态信息和模型控件，不复制旧节点。
+  append(...children) {
+    for (const child of children) {
+      if (child.parentElement) {
+        const parent = child.parentElement;
+        parent.children = parent.children.filter((item) => item !== child);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+    }
+  }
+  // 在加速选项前放置速度图标。
+  prepend(...children) { this.children.unshift(...children); }
   // 记录预览弹层打开状态，验证提交参数后正常显示结果。
   showModal() { this.open = true; }
   // 接受操作弹层的焦点管理，让应用按钮走完整的生产事件路径。
@@ -55,7 +66,8 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
   const view = { settings, services: list, servicesPath: "/isolated/services.json", current: "unconfigured" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
-      querySelectorAll: () => [...elements.values()], createElement: () => new Element() },
+      querySelectorAll: () => [...elements.values()], createElement: () => new Element(),
+      createElementNS: () => new Element() },
     Option: class extends Element {
       // 与浏览器选项一致保存名称和地址供生产脚本选择。
       constructor(text, value) { super(); this.textContent = text; this.value = value; }
@@ -80,6 +92,7 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
       if (command === "get_state") return structuredClone(view);
       if (command === "preview_config") return { configPath: "/isolated/config.toml", content: "", changed: true };
       if (command === "apply_config") {
+        for (const model of settings.models) model.selected = args.modelIds.includes(model.id);
         settings.advanced = structuredClone(args.advanced);
         settings.defaultReasoning = args.defaultReasoning;
         settings.defaultModel = args.defaultModel;
@@ -262,13 +275,13 @@ test("打开页面不把默认值变成手动覆盖，已有手动选择在重�
 
 
 test("保留登录态在高级选项的远程压缩下方，旧设置和新页面均默认不勾选", async () => {
-  const advancedHtml = html.split('id="advanced-options"')[1].split("</details>")[0];
+  const advancedHtml = html.split('id="advanced-options"')[1].split("</section>")[0];
   assert.ok(advancedHtml.indexOf('id="remote-compaction"') < advancedHtml.indexOf('id="preserve-login"'));
   assert.doesNotMatch(advancedHtml.match(/<input[^>]*id="preserve-login"[^>]*>/)[0], /\bchecked\b/);
   assert.match(advancedHtml, /默认关闭/);
   const { elements, calls } = await start({ apiKey: "test-key", models: [imageModel("gpt-future", true)] });
   assert.equal(elements.get("preserve-login").checked, false);
-  assert.equal(elements.get("advanced-options").open, undefined);
+  assert.equal(elements.get("advanced-options").hidden, true);
   await elements.get("preview").fire("click");
   assert.notEqual(calls.find((call) => call.command === "preview_config").args.advanced.preserveLogin, true);
 });
@@ -300,16 +313,20 @@ test("保留登录态恢复已保存选择，模型重绘和同服务复验不�
   const { elements } = await start({ apiKey: "test-key", models: [imageModel("gpt-future", true)],
     advanced: { maxThreads: null, preserveLogin: true } });
   assert.equal(elements.get("preserve-login").checked, true);
-  await elements.get("default-model").fire("change");
+  await elements.get("model-list").children[0].children[0].children[0].fire("change");
   assert.equal(elements.get("preserve-login").checked, true);
   await elements.get("change-key").fire("click");
   await elements.get("key-form").fire("submit");
   assert.equal(elements.get("preserve-login").checked, true);
-  elements.get("profile").value = "official";
-  await elements.get("profile").fire("change");
+  await elements.get("profile-official").fire("click");
   assert.equal(elements.get("company-settings").hidden, true);
 });
 
+
+// 从分段按钮的可访问状态读取当前档位，防止展示和提交内容不一致。
+function selectedTier(group) {
+  return group.children.find((item) => item["aria-pressed"] === "true")?.value;
+}
 
 test("持续模式可选并通过预览、应用、复验保存，无需保留登录态", async () => {
   const model = { ...imageModel("gpt-6.3-astra", true),
@@ -317,11 +334,10 @@ test("持续模式可选并通过预览、应用、复验保存，无需保留�
   const { elements, calls } = await start({ apiKey: "test-key", models: [model],
     advanced: { maxThreads: null, preserveLogin: false } });
   const reasoning = elements.get("default-reasoning");
-  assert.equal(reasoning.value, "");
+  assert.equal(selectedTier(reasoning), "");
   assert.match(reasoning.children[0].textContent, /low/);
-  assert.equal(reasoning.children.at(-1).textContent, "持续模式（persistent）");
-  reasoning.value = "persistent";
-  await reasoning.fire("change");
+  assert.equal(reasoning.children.at(-1).textContent, "持续模式");
+  await reasoning.children.at(-1).fire("click");
   const subagentReasoning = elements.get("subagent-reasoning");
   subagentReasoning.value = "persistent";
   await subagentReasoning.fire("change");
@@ -335,7 +351,7 @@ test("持续模式可选并通过预览、应用、复验保存，无需保留�
   }
   await elements.get("change-key").fire("click");
   await elements.get("key-form").fire("submit");
-  assert.equal(reasoning.value, "persistent");
+  assert.equal(selectedTier(reasoning), "persistent");
   assert.equal(elements.get("preserve-login").checked, false);
 });
 
@@ -344,11 +360,183 @@ test("重开恢复持续模式，切换到不支持的模型后清除选择", as
     { ...imageModel("gpt-6.3-astra", true), reasoningLevels: ["low", "persistent"] },
     { ...imageModel("other-model", false), reasoningLevels: ["high"] },
   ] });
-  assert.equal(elements.get("default-reasoning").value, "persistent");
-  elements.get("default-model").value = "other-model";
-  await elements.get("default-model").fire("change");
-  assert.equal(elements.get("default-reasoning").value, "");
+  assert.equal(selectedTier(elements.get("default-reasoning")), "persistent");
+  await elements.get("model-list").children[1].children[3].fire("click");
+  assert.equal(selectedTier(elements.get("default-reasoning")), "");
   assert.equal(elements.get("default-reasoning").children.some((option) => option.value === "persistent"), false);
   await elements.get("preview").fire("click");
   assert.equal(calls.find((call) => call.command === "preview_config").args.defaultReasoning, null);
+});
+
+// 用官方档位形状覆盖不同模型支持的推理、速度及默认配置。
+function officialModel(id, extra, tiers) {
+  return { ...imageModel(id, true), officialMetadata: true, defaultReasoningLevel: "low",
+    reasoningLevels: ["low", "medium", "high", "xhigh", "max", "ultra", ...extra], serviceTiers: tiers };
+}
+
+test("Ultra 与速度独立可选，预览、应用、复验保持 Fast，切换型号后仅展示适用档位", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    officialModel("gpt-6.3-astra", ["persistent"], ["priority"]),
+    officialModel("gpt-6.2-sol", [], ["priority", "ultrafast"]),
+  ] });
+  const speed = elements.get("service-tier");
+  const effort = elements.get("default-reasoning");
+  assert.equal(selectedTier(speed), "");
+  assert.deepEqual(speed.children.map((item) => item.value), ["", "priority"]);
+  await effort.children.find((item) => item.value === "ultra").fire("click");
+  await speed.children[1].fire("click");
+  await elements.get("preview").fire("click");
+  await elements.get("apply").fire("click");
+  for (const name of ["preview_config", "apply_config"]) {
+    const args = calls.find((call) => call.command === name).args;
+    assert.equal(args.advanced.serviceTier, "priority");
+    assert.equal(args.defaultReasoning, "ultra");
+  }
+  await elements.get("change-key").fire("click");
+  await elements.get("key-form").fire("submit");
+  assert.equal(selectedTier(speed), "priority");
+  assert.equal(selectedTier(effort), "ultra");
+  const rows = elements.get("model-list").children;
+  await rows[1].children[3].fire("click");
+  assert.equal(selectedTier(speed), "");
+  assert.equal(selectedTier(effort), "");
+  assert.equal(effort.children.some((item) => item.value === "persistent"), false);
+  await speed.children.at(-1).fire("click");
+  await elements.get("preview").fire("click");
+  assert.equal(calls.filter((call) => call.command === "preview_config").at(-1).args.advanced.serviceTier, "ultrafast");
+  await rows[0].children[0].children[1].fire("click");
+  assert.equal(selectedTier(speed), "");
+  assert.equal(speed.children.some((item) => item.value === "ultrafast"), false);
+});
+
+test("搜索不丢失勾选，含官方 GPT 时整站压缩锁定 V2，取消勾选恢复原手动偏好", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    officialModel("gpt-6.3-astra", ["persistent"], ["priority"]), imageModel("other", false),
+  ], advanced: { maxThreads: null, remoteCompaction: false, subagentReasoning: "persistent" } });
+  const remote = elements.get("remote-compaction");
+  const rows = elements.get("model-list").children;
+  const search = elements.get("model-search");
+  assert.equal(remote.checked, true);
+  assert.equal(remote.disabled, true);
+  search.value = "OTHER";
+  await search.fire("input");
+  assert.equal(rows[0].hidden, true);
+  assert.equal(rows[1].hidden, false);
+  await elements.get("preview").fire("click");
+  assert.deepEqual(calls.find((call) => call.command === "preview_config").args.modelIds, ["gpt-6.3-astra", "other"]);
+  assert.equal(remote.disabled, true);
+  search.value = "";
+  await search.fire("input");
+  const checkbox = rows[0].children[0].children[0];
+  checkbox.checked = false;
+  await checkbox.fire("change");
+  assert.equal(rows[1].dataset.active, "true");
+  assert.equal(remote.checked, false);
+  assert.equal(remote.disabled, false);
+  assert.equal(elements.get("subagent-reasoning").value, "");
+  await elements.get("advanced-nav").fire("click");
+  assert.equal(elements.get("advanced-options").hidden, false);
+  assert.equal(elements.get("profile-toolbar").hidden, true);
+  assert.equal(elements.get("current-label").hidden, true);
+  await elements.get("models-nav").fire("click");
+  assert.equal(elements.get("profile-toolbar").hidden, false);
+  await elements.get("profile-official").fire("click");
+  assert.equal(elements.get("company-settings").hidden, true);
+  assert.equal(elements.get("advanced-nav").disabled, true);
+  await elements.get("profile-company").fire("click");
+  assert.equal(elements.get("model-options").hidden, false);
+});
+
+test("未选模型时拒绝应用，点击名称一并勾选和设为默认，全部取消后可重新选择", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    { ...officialModel("gpt-6.3-astra", ["persistent"], ["priority"]), selected: false },
+  ] });
+  const row = elements.get("model-list").children[0];
+  await elements.get("apply").fire("click");
+  assert.equal(calls.some((call) => call.command === "apply_config"), false);
+  assert.match(elements.get("feedback").textContent, /至少选择/);
+  await row.children[0].children[1].fire("click");
+  assert.equal(row.children[0].children[0].checked, true);
+  assert.equal(elements.get("model-controls").hidden, false);
+  row.children[0].children[0].checked = false;
+  await row.children[0].children[0].fire("change");
+  assert.equal(elements.get("model-controls").hidden, true);
+  await row.children[3].fire("click");
+  await elements.get("preview").fire("click");
+  assert.equal(calls.find((call) => call.command === "preview_config").args.defaultModel, "gpt-6.3-astra");
+});
+
+test("可选型号完全来自上游，未知型号仍可选，只隐藏没有声明的推理和加速控件", async () => {
+  const { elements, calls } = await start({ apiKey: "test-key", models: [
+    officialModel("gpt-6.3-astra", ["persistent"], ["priority"]),
+    imageModel("deepseek-flash", false),
+  ], advanced: { maxThreads: null, subagentModel: "gpt-6.2-sol", subagentReasoning: "ultra", autoReviewModel: "missing" } });
+  const rows = elements.get("model-list").children;
+  assert.equal(rows.length, 2);
+  assert.equal(elements.get("model-count").textContent, "上游 2 个模型 · 已选 2 个");
+  for (const id of ["subagent-model", "auto-review-model"]) {
+    assert.deepEqual(elements.get(id).children.map((option) => option.value), ["", "gpt-6.3-astra", "deepseek-flash"]);
+  }
+  await rows[1].children[3].fire("click");
+  assert.equal(elements.get("reasoning-row").hidden, true);
+  assert.equal(elements.get("service-tier").hidden, true);
+  await elements.get("preview").fire("click");
+  const args = calls.find((call) => call.command === "preview_config").args;
+  assert.equal(args.defaultModel, "deepseek-flash");
+  assert.deepEqual(args.modelIds, ["gpt-6.3-astra", "deepseek-flash"]);
+  assert.equal(args.advanced.subagentModel, null);
+  assert.equal(args.advanced.autoReviewModel, null);
+  assert.equal(args.advanced.serviceTier, null);
+  await rows[0].children[3].fire("click");
+  assert.equal(elements.get("reasoning-row").hidden, false);
+  assert.equal(elements.get("service-tier").hidden, false);
+});
+
+test("验证页占满窗口，初次进入和修改密钥均隐藏侧栏，更新和错误信息仍可见", async () => {
+  const { elements } = await start();
+  assert.equal(elements.get("sidebar").hidden, true);
+  assert.equal(elements.get("statusbar").hidden, true);
+  assert.equal(elements.get("feedback").parentElement.id, "key-status");
+  assert.equal(elements.get("update-panel").parentElement.id, "key-header");
+  elements.get("api-key").value = "test-key";
+  await elements.get("key-form").fire("submit");
+  assert.equal(elements.get("sidebar").hidden, false);
+  assert.equal(elements.get("statusbar").hidden, false);
+  assert.equal(elements.get("update-panel").parentElement.id, "sidebar");
+  assert.equal(elements.get("feedback").parentElement.id, "statusbar");
+  await elements.get("advanced-nav").fire("click");
+  assert.equal(elements.get("advanced-heading").hidden, false);
+  assert.equal(elements.get("profile-toolbar").hidden, true);
+  await elements.get("change-key").fire("click");
+  assert.equal(elements.get("key-screen").hidden, false);
+  assert.equal(elements.get("home-screen").hidden, true);
+  assert.equal(elements.get("sidebar").hidden, true);
+  assert.equal(elements.get("update-panel").parentElement.id, "key-header");
+  await elements.get("key-form").fire("submit");
+  assert.equal(elements.get("advanced-options").hidden, true);
+  assert.equal(elements.get("profile-toolbar").hidden, false);
+});
+
+test("子代理并发显示后端默认 3，允许自定义和清空，非法值不提交", async () => {
+  const { elements, calls } = await start({
+    apiKey: "test-key", models: [imageModel("company-model", false)], advanced: { maxThreads: 3 },
+  });
+  await elements.get("advanced-nav").fire("click");
+  const limit = elements.get("max-threads");
+  assert.equal(Number(limit.value), 3);
+  await elements.get("preview").fire("click");
+  assert.equal(calls.find((call) => call.command === "preview_config").args.advanced.maxThreads, 3);
+  limit.value = "0";
+  await limit.fire("input");
+  await elements.get("apply").fire("click");
+  assert.equal(calls.some((call) => call.command === "apply_config"), false);
+  assert.match(elements.get("feedback").textContent, /子代理并发上限/);
+  limit.value = "5";
+  await limit.fire("input");
+  await elements.get("apply").fire("click");
+  assert.equal(calls.find((call) => call.command === "apply_config").args.advanced.maxThreads, 5);
+  limit.value = "";
+  await limit.fire("input");
+  await elements.get("preview").fire("click");
+  assert.equal(calls.filter((call) => call.command === "preview_config").at(-1).args.advanced.maxThreads, null);
 });

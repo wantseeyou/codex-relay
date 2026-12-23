@@ -67,6 +67,15 @@ impl Fixture {
         let path = PathBuf::from(config["model_catalog_json"].as_str().unwrap());
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
+
+    // 直接准备旧版目录，避免通过新版应用流程时被自动修复。
+    fn legacy_levels(&self, levels: Value, default: Value) {
+        let mut catalog = self.catalog();
+        catalog["models"][0]["supported_reasoning_levels"] = levels;
+        catalog["models"][0]["default_reasoning_level"] = default;
+        let path = PathBuf::from(self.config()["model_catalog_json"].as_str().unwrap());
+        fs::write(path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    }
 }
 
 // 使用生产的选择校验流程选择一个模型及其推理等级。
@@ -294,7 +303,7 @@ fn unknown_gpt_is_usable_with_generic_image_and_code_mode_defaults() {
 }
 
 #[test]
-// 验证 GPT 窗口固定官方值、图片默认启用，接口明确的推理与工具模式仍保留。
+// 验证 GPT 窗口、推理和多代理固定官方值，接口显示名、工具模式与用户选择仍保留。
 fn official_windows_and_gpt_image_defaults_preserve_other_capabilities() {
     let fixture = Fixture::new("");
     let settings = fixture.verify(json!([{
@@ -311,15 +320,17 @@ fn official_windows_and_gpt_image_defaults_preserve_other_capabilities() {
     assert_eq!(model["context_window"], 272000);
     assert_eq!(model["max_context_window"], 872000);
     assert_eq!(model["input_modalities"], json!(["text", "image"]));
-    assert_eq!(model["default_reasoning_level"], "high");
+    assert_eq!(model["default_reasoning_level"], "low");
+    assert_eq!(fixture.config()["model_reasoning_effort"], "high");
     assert_eq!(
         model["supported_reasoning_levels"]
             .as_array()
             .unwrap()
             .len(),
-        2
+        6
     );
-    assert_eq!(model["multi_agent_version"], "v1");
+    assert_eq!(model["multi_agent_version"], "v2");
+    assert_eq!(model["multi_agent_reasoning_effort"], "xhigh");
     assert_eq!(model["tool_mode"], "direct");
 }
 
@@ -342,17 +353,17 @@ fn unknown_gpt_ignores_upstream_windows_and_retains_reasoning_selection() {
 }
 
 #[test]
-// 验证明确的空推理列表优先于内置能力，并在稀疏响应复验后继续保留。
-fn explicit_empty_reasoning_levels_are_not_replaced_on_refresh() {
+// 验证空推理列表和随后的稀疏响应都不能清除已收录 GPT 的官方档位。
+fn official_gpt_restores_levels_for_empty_and_sparse_responses() {
     let fixture = Fixture::new("");
     let settings = fixture.verify(json!([{
         "id":"gpt-6-astra", "supported_reasoning_levels":[], "input_modalities":["text"]
     }]));
-    assert!(settings.models[0].reasoning_levels.is_empty());
+    assert_eq!(settings.models[0].reasoning_levels.len(), 6);
     let settings = select(settings, "gpt-6-astra", None);
     fixture.apply("company", settings).unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6-astra"}]));
-    assert!(refreshed.models[0].reasoning_levels.is_empty());
+    assert_eq!(refreshed.models[0].reasoning_levels.len(), 6);
     assert!(refreshed.models[0].image_input);
 }
 
@@ -485,6 +496,7 @@ fn old_saved_settings_remain_compatible() {
     let path = fixture.store.data_dir.join("settings.json");
     let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let advanced = saved["settings"]["advanced"].as_object_mut().unwrap();
+    advanced.remove("serviceTier");
     advanced.remove("toolOutputTokenLimit");
     advanced.remove("modelTruncationTokenLimit");
     for model in saved["settings"]["models"].as_array_mut().unwrap() {
@@ -497,10 +509,8 @@ fn old_saved_settings_remain_compatible() {
             .unwrap()
             .remove("reasoningLevelsKnown");
         model.as_object_mut().unwrap().remove("toolMode");
-        model
-            .as_object_mut()
-            .unwrap()
-            .remove("pendingReasoningUpgrade");
+        model.as_object_mut().unwrap().remove("serviceTiers");
+        model["pendingReasoningUpgrade"] = json!(true);
     }
     fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let refreshed = fixture.verify(json!([{"id":settings.models[0].id}]));
@@ -508,6 +518,8 @@ fn old_saved_settings_remain_compatible() {
     assert_eq!(refreshed.models[0].reasoning_levels, vec!["high"]);
     assert_eq!(refreshed.advanced.model_truncation_token_limit, None);
     assert_eq!(refreshed.advanced.tool_output_token_limit, None);
+    assert!(refreshed.advanced.service_tier.is_none());
+    assert!(refreshed.models[0].service_tiers.is_empty());
 }
 
 #[test]
@@ -583,9 +595,13 @@ fn official_update_completes_previously_unknown_catalog_reasoning() {
     let settings = select(settings, "gpt-6.2-astra", None);
     fixture.apply("company", settings).unwrap();
     assert_eq!(
-        fixture.catalog()["models"][0]["supported_reasoning_levels"],
-        json!([])
+        fixture.catalog()["models"][0]["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
     );
+    fixture.legacy_levels(json!([]), Value::Null);
     for _ in 0..2 {
         let refreshed = fixture.verify(json!([{"id":"gpt-6.2-astra"}]));
         assert_eq!(refreshed.models[0].reasoning_levels.len(), 6);
@@ -597,8 +613,8 @@ fn official_update_completes_previously_unknown_catalog_reasoning() {
 }
 
 #[test]
-// 验证手工清空已有档位仍表示不支持推理，不被官方回填重新启用。
-fn explicit_catalog_empty_reasoning_remains_authoritative() {
+// 验证手工清空官方 GPT 档位后复验自动修复，不丢失用户已选的有效推理等级。
+fn official_gpt_repairs_empty_catalog_and_keeps_user_selection() {
     let fixture = Fixture::new("");
     let settings = select(
         fixture.verify(json!([{"id":"gpt-6-astra"}])),
@@ -616,8 +632,8 @@ fn explicit_catalog_empty_reasoning_remains_authoritative() {
     fs::write(path, serde_json::to_vec(&catalog).unwrap()).unwrap();
     let refreshed = fixture.verify(json!([{"id":"gpt-6-astra"}]));
     assert!(refreshed.models[0].reasoning_levels_known);
-    assert!(refreshed.models[0].reasoning_levels.is_empty());
-    assert!(refreshed.default_reasoning.is_none());
+    assert_eq!(refreshed.models[0].reasoning_levels.len(), 6);
+    assert_eq!(refreshed.default_reasoning.as_deref(), Some("high"));
 }
 
 #[test]
@@ -1130,8 +1146,8 @@ fn astra63_reasoning_choices_are_applied_and_validated() {
 }
 
 #[test]
-// 验证 6.3 强制补入持续模式，仍保留接口原有档位、默认值和其他明确能力。
-fn astra63_declared_reasoning_keeps_defaults_and_adds_persistent() {
+// 验证 6.3 覆盖接口的残缺档位和目录默认值，保留用户选择和工具能力。
+fn astra63_declared_reasoning_uses_official_levels_and_default() {
     let fixture = Fixture::new("");
     let settings = fixture.verify(
         json!([{"id":"gpt-6.3-astra", "supported_reasoning_levels":["high","max"],
@@ -1139,11 +1155,19 @@ fn astra63_declared_reasoning_keeps_defaults_and_adds_persistent() {
     );
     assert_eq!(
         settings.models[0].reasoning_levels,
-        ["high", "max", "persistent"]
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
     );
     assert_eq!(
         settings.models[0].default_reasoning_level.as_deref(),
-        Some("max")
+        Some("low")
     );
     assert!(settings.models[0].image_input);
     assert_eq!(settings.models[0].tool_mode.as_deref(), Some("direct"));
@@ -1153,7 +1177,15 @@ fn astra63_declared_reasoning_keeps_defaults_and_adds_persistent() {
     let refreshed = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
     assert_eq!(
         refreshed.models[0].reasoning_levels,
-        ["high", "max", "persistent"]
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
     );
     assert_eq!(refreshed.default_reasoning.as_deref(), Some("max"));
 }
@@ -1169,9 +1201,13 @@ fn astra63_legacy_empty_catalog_is_completed_without_affecting_other_models() {
     let settings = select(settings, "gpt-6.3-astra", None);
     fixture.apply("company", settings).unwrap();
     assert_eq!(
-        fixture.catalog()["models"][0]["supported_reasoning_levels"],
-        json!([])
+        fixture.catalog()["models"][0]["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
     );
+    fixture.legacy_levels(json!([]), Value::Null);
     let refreshed = fixture.verify(
         json!([{"id":"gpt-6.3-astra"}, {"id":"gpt-6.3-astra-preview"}, {"id":"gpt-6.3-sol"}]),
     );
@@ -1519,8 +1555,8 @@ fn preserve_login_applies_and_previews_without_modifying_auth() {
                 br#"{"tokens":{"access_token":"official-test-only"},"extra":"preserve-exactly"}"#;
             fs::write(&auth_path, auth).unwrap();
             let mut settings = select(
-                fixture.verify(json!([{"id":"gpt-6-astra"}])),
-                "gpt-6-astra",
+                fixture.verify(json!([{"id":"gpt-future"}])),
+                "gpt-future",
                 None,
             );
             settings.advanced.preserve_login = preserve;
@@ -1563,7 +1599,7 @@ fn preserve_login_applies_and_previews_without_modifying_auth() {
             );
             assert_eq!(
                 fixture
-                    .verify(json!([{"id":"gpt-6-astra"}]))
+                    .verify(json!([{"id":"gpt-future"}]))
                     .advanced
                     .preserve_login,
                 preserve
@@ -1764,6 +1800,10 @@ fn astra63_legacy_six_levels_upgrade_on_sparse_refresh() {
         model.default_reasoning_level = Some("medium".into());
         if applied {
             fixture.apply("company", settings).unwrap();
+            fixture.legacy_levels(
+                json!(["low", "medium", "high", "xhigh", "max", "ultra"]),
+                json!("medium"),
+            );
         } else {
             let path = fixture.store.data_dir.join("settings.json");
             let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1793,7 +1833,7 @@ fn astra63_legacy_six_levels_upgrade_on_sparse_refresh() {
 }
 
 #[test]
-// 验证接口、手工目录和新版保存的档位只追加持续模式，不重置其他档位和选择。
+// 验证接口、手工目录和已保存的档位统一按官方表修复，不重置用户选择。
 fn astra63_forces_persistent_from_api_catalog_and_saved_settings() {
     for scenario in ["api", "catalog", "new_saved"] {
         let fixture = Fixture::new("");
@@ -1823,27 +1863,19 @@ fn astra63_forces_persistent_from_api_catalog_and_saved_settings() {
             json!([{"id":"gpt-6.3-astra"}])
         };
         let settings = fixture.verify(response);
-        let expected = if scenario == "catalog" {
-            vec!["high", "persistent"]
-        } else {
-            vec![
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "ultra",
-                "persistent",
-            ]
-        };
+        let expected = [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ];
         assert_eq!(settings.models[0].reasoning_levels, expected);
         assert_eq!(
             settings.models[0].default_reasoning_level.as_deref(),
-            Some(if scenario == "catalog" {
-                "high"
-            } else {
-                "medium"
-            })
+            Some("low")
         );
         assert_eq!(settings.default_reasoning.as_deref(), Some("high"));
         fixture.apply("company", settings).unwrap();
@@ -1853,8 +1885,8 @@ fn astra63_forces_persistent_from_api_catalog_and_saved_settings() {
 }
 
 #[test]
-// 验证应用后手工目录仍保留默认值，但移除持续模式后会在复验时重新补入。
-fn astra63_catalog_edits_keep_defaults_and_restore_persistent() {
+// 验证回退至手工旧目录后，复验恢复官方默认值及持续模式。
+fn astra63_catalog_edits_restore_defaults_and_persistent() {
     let fixture = Fixture::new("");
     let mut settings = select(
         fixture.verify(json!([{"id":"gpt-6.3-astra"}])),
@@ -1867,6 +1899,10 @@ fn astra63_catalog_edits_keep_defaults_and_restore_persistent() {
         .to_vec();
     settings.models[0].default_reasoning_level = Some("medium".into());
     fixture.apply("company", settings).unwrap();
+    fixture.legacy_levels(
+        json!(["low", "medium", "high", "xhigh", "max", "ultra"]),
+        json!("medium"),
+    );
     let legacy_catalog = fixture.catalog();
     let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
     fixture.apply("company", settings).unwrap();
@@ -1890,7 +1926,7 @@ fn astra63_catalog_edits_keep_defaults_and_restore_persistent() {
     );
     assert_eq!(
         refreshed.models[0].default_reasoning_level.as_deref(),
-        Some("medium")
+        Some("low")
     );
     assert_eq!(refreshed.default_reasoning.as_deref(), Some("high"));
 }
@@ -1912,7 +1948,7 @@ fn astra63_persistent_is_forced_without_legacy_upgrade_flags() {
         settings.models[0].default_reasoning_level.as_deref(),
         Some("low")
     );
-    assert!(!settings.models[0].pending_reasoning_upgrade);
+    assert_eq!(settings.models[0].reasoning_levels.len(), 6);
     fixture.apply("company", settings).unwrap();
 
     let expected = [
@@ -1927,7 +1963,7 @@ fn astra63_persistent_is_forced_without_legacy_upgrade_flags() {
     let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
     assert_eq!(settings.models[0].reasoning_levels, expected);
     assert_eq!(settings.default_reasoning.as_deref(), Some("low"));
-    assert!(!settings.models[0].pending_reasoning_upgrade);
+    assert!(settings.models[0].official_metadata);
     assert_eq!(
         fixture.store.view().unwrap().settings.models[0].reasoning_levels,
         expected
@@ -1961,4 +1997,278 @@ fn astra63_persistent_is_forced_without_legacy_upgrade_flags() {
         refreshed.advanced.subagent_reasoning.as_deref(),
         Some("persistent")
     );
+}
+
+#[test]
+// 验证所有随包 GPT 的精确档位和速度矩阵，未知型号及其他供应商不继承加速能力。
+fn official_gpt_capability_matrix_overrides_partial_service_metadata() {
+    let fixture = Fixture::new("");
+    let matrix = [
+        ("gpt-6.3-astra", 7, 1),
+        ("gpt-6.2-sol", 6, 2),
+        ("gpt-6.2-astra", 6, 2),
+        ("gpt-6.1-sol", 6, 2),
+        ("gpt-6.1-terra", 6, 1),
+        ("gpt-6-astra", 6, 2),
+        ("gpt-6-sol", 6, 1),
+        ("gpt-6-luna", 5, 1),
+        ("gpt-5.6-sol", 6, 1),
+        ("gpt-5.6-terra", 6, 1),
+        ("gpt-5.6-luna", 5, 1),
+        ("gpt-5.5", 4, 1),
+        ("gpt-daybreak-blue-latest", 6, 0),
+        ("gpt-daybreak-red-latest", 6, 0),
+        ("gpt-6.3-astra-preview", 0, 0),
+        ("other-model", 0, 0),
+    ];
+    let rows: Vec<_> = matrix
+        .iter()
+        .map(|(id, _, _)| {
+            json!({
+                "id":id, "supported_reasoning_levels":[], "additional_speed_tiers":["ultrafast"]
+            })
+        })
+        .collect();
+    let mut settings = fixture.verify(json!(rows));
+    settings.default_model = "other-model".into();
+    for model in &mut settings.models {
+        model.selected = true;
+    }
+    fixture.apply("company", settings).unwrap();
+    let catalog = fixture.catalog();
+    let entries = catalog["models"].as_array().unwrap();
+    assert_eq!(entries.len(), matrix.len());
+    let efforts = [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ];
+    for (id, count, speeds) in matrix {
+        let entry = entries.iter().find(|row| row["slug"] == id).unwrap();
+        let actual: Vec<_> = entry["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(actual, efforts[..count], "{id}");
+        if speeds == 0 {
+            assert!(entry.get("service_tiers").is_none(), "{id}");
+            assert!(entry.get("additional_speed_tiers").is_none(), "{id}");
+        } else {
+            assert_eq!(
+                entry["additional_speed_tiers"],
+                json!(&["fast", "ultrafast"][..speeds]),
+                "{id}"
+            );
+            let tiers: Vec<_> = entry["service_tiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(tiers, ["priority", "ultrafast"][..speeds], "{id}");
+        }
+    }
+    // 压缩影响整个服务，即使默认模型本身不是官方 GPT。
+    assert_eq!(
+        fixture.config()["model_providers"]["custom"]["capabilities"]["remote_compaction"],
+        "v2"
+    );
+    assert!(fixture.config().get("service_tier").is_none());
+}
+
+#[test]
+// 验证速度和思考等级独立提交，复验可恢复，取消加速或切回官方不会残留公司配置。
+fn speed_and_compaction_preview_apply_and_restore() {
+    let fixture = Fixture::new("service_tier = 'flex'\n");
+    for (id, tier, level) in [
+        ("gpt-6.3-astra", "priority", "persistent"),
+        ("gpt-6.2-sol", "ultrafast", "ultra"),
+    ] {
+        let mut settings = select(fixture.verify(json!([{"id":id}])), id, Some(level));
+        settings.advanced.service_tier = Some(tier.into());
+        let preview = fixture.store.preview("company", settings.clone()).unwrap();
+        let doc: Value = toml_edit::de::from_str(&preview.content).unwrap();
+        assert_eq!(doc["service_tier"], tier);
+        assert_eq!(doc["model_reasoning_effort"], level);
+        assert_eq!(
+            doc["model_providers"]["custom"]["capabilities"]["remote_compaction"],
+            "v2"
+        );
+        fixture.apply("company", settings).unwrap();
+        assert_eq!(fixture.config()["service_tier"], tier);
+        assert_eq!(fixture.config()["model_reasoning_effort"], level);
+        let mut refreshed = fixture.verify(json!([{"id":id,"supported_reasoning_levels":["low"]}]));
+        assert_eq!(refreshed.advanced.service_tier.as_deref(), Some(tier));
+        assert_eq!(refreshed.default_reasoning.as_deref(), Some(level));
+        assert!(!refreshed.advanced.remote_compaction);
+        refreshed.advanced.service_tier = None;
+        fixture.apply("company", refreshed.clone()).unwrap();
+        assert!(fixture.config().get("service_tier").is_none());
+        fixture.apply("official", refreshed).unwrap();
+        assert_eq!(fixture.config()["service_tier"], "flex");
+    }
+}
+
+#[test]
+// 验证非法或跨模型速度不落盘，默认模型下线和切换服务均清除已选速度。
+fn unsupported_or_stale_service_tiers_are_not_applied() {
+    let fixture = Fixture::new("");
+    for (id, tier) in [
+        ("gpt-6.3-astra", "ultrafast"),
+        ("gpt-6.2-sol", "fast"),
+        ("other", "priority"),
+    ] {
+        let mut settings = select(fixture.verify(json!([{"id":id}])), id, None);
+        settings.advanced.service_tier = Some(tier.into());
+        assert!(fixture.store.preview("company", settings.clone()).is_err());
+        assert!(fixture.apply("company", settings).is_err());
+        assert_eq!(fs::read_to_string(&fixture.store.config_path).unwrap(), "");
+    }
+    for switch in [false, true] {
+        let mut settings = select(
+            fixture.verify(json!([{"id":"gpt-6.2-sol"}])),
+            "gpt-6.2-sol",
+            None,
+        );
+        settings.advanced.service_tier = Some("ultrafast".into());
+        fixture.apply("company", settings).unwrap();
+        let refreshed = if switch {
+            fixture
+                .store
+                .accept_verified_key(
+                    "http://172.18.86.94:8080/v1".into(),
+                    "test".into(),
+                    models::parse_models(br#"{"data":[{"id":"gpt-6.2-sol"}]}"#).unwrap(),
+                )
+                .unwrap()
+                .settings
+        } else {
+            fixture.verify(json!([{"id":"gpt-6.3-astra"}]))
+        };
+        assert_eq!(refreshed.advanced.service_tier, None);
+    }
+}
+
+#[test]
+// 验证同一服务刷新只改变上游返回的可选集合，官方能力表不新增、过滤或重命名型号。
+fn upstream_owns_model_ids_and_official_metadata_only_controls_capabilities() {
+    let fixture = Fixture::new("");
+    let mut settings = fixture.verify(json!([
+        {"id":"gpt-6.3-astra","display_name":"公司 Astra","supported_reasoning_levels":["low"]},
+        {"id":"deepseek-flash","supported_reasoning_levels":["high"]},
+        {"id":"gpt-company-preview"}
+    ]));
+    assert_eq!(settings.models.len(), 3);
+    settings.default_model = "deepseek-flash".into();
+    for model in &mut settings.models {
+        model.selected = true;
+    }
+    fixture.apply("company", settings).unwrap();
+    let catalog = fixture.catalog();
+    let rows = catalog["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["slug"], "deepseek-flash");
+    assert_eq!(
+        rows[0]["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(rows[1]["slug"], "gpt-6.3-astra");
+    assert_eq!(rows[1]["display_name"], "公司 Astra");
+    assert_eq!(
+        rows[1]["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(rows[2]["slug"], "gpt-company-preview");
+    assert_eq!(rows[2]["supported_reasoning_levels"], json!([]));
+    assert!(rows.iter().all(|row| row["visibility"] == "list"));
+    let refreshed = fixture.verify(json!([{"id":"deepseek-flash"},{"id":"gpt-6.2-sol"}]));
+    assert_eq!(
+        refreshed
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["deepseek-flash", "gpt-6.2-sol"]
+    );
+    assert!(refreshed.models[0].selected);
+    assert!(!refreshed.models[1].selected);
+    assert_eq!(refreshed.models[1].service_tiers, ["priority", "ultrafast"]);
+    // 仅重新验证不会改写上一次应用的目录。
+    assert_eq!(fixture.catalog(), catalog);
+}
+
+#[test]
+// 验证子代理默认上限在预览、应用和清空时一致，明确修改可保存，切回官方恢复原值。
+fn company_concurrency_defaults_to_three_and_restores_official_value() {
+    let fixture = Fixture::new("[agents]\nmax_concurrent_threads_per_session = 9\n");
+    let key = "max_concurrent_threads_per_session";
+    let rows = json!([{"id":"gpt-6.3-astra"}]);
+    assert_eq!(
+        fixture.store.view().unwrap().settings.advanced.max_threads,
+        Some(3)
+    );
+    let mut settings = select(fixture.verify(rows.clone()), "gpt-6.3-astra", None);
+    assert_eq!(settings.advanced.max_threads, Some(3));
+    for (choice, expected) in [(Some(3), 3), (Some(7), 7), (None, 3)] {
+        settings.advanced.max_threads = choice;
+        let preview = fixture.store.preview("company", settings.clone()).unwrap();
+        let content: Value = toml_edit::de::from_str(&preview.content).unwrap();
+        assert_eq!(content["agents"][key], expected);
+        fixture.apply("company", settings).unwrap();
+        assert_eq!(fixture.config()["agents"][key], expected);
+        settings = fixture.verify(rows.clone());
+        assert_eq!(settings.advanced.max_threads, Some(expected));
+    }
+    let mut invalid = settings.clone();
+    invalid.advanced.max_threads = Some(0);
+    assert!(fixture.apply("company", invalid).is_err());
+    assert_eq!(fixture.config()["agents"][key], 3);
+    fixture.apply("official", settings).unwrap();
+    assert_eq!(fixture.config()["agents"][key], 9);
+}
+
+#[test]
+// 验证旧版缺失或空的并发上限升级为 3，已有的 Relay 或公司配置值继续有效。
+fn upgrade_concurrency_keeps_explicit_company_limits() {
+    for (old, expected) in [(None, 3), (Some(Value::Null), 3), (Some(json!(6)), 6)] {
+        let fixture = Fixture::new("");
+        let rows = json!([{"id":"gpt-6.3-astra"}]);
+        fixture.verify(rows.clone());
+        let path = fixture.store.data_dir.join("settings.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let advanced = saved["settings"]["advanced"].as_object_mut().unwrap();
+        if let Some(limit) = old {
+            advanced.insert("maxThreads".into(), limit);
+        } else {
+            advanced.remove("maxThreads");
+        }
+        fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let migrated = fixture.verify(rows);
+        assert_eq!(migrated.advanced.max_threads, Some(expected));
+        assert_eq!(
+            fixture.store.view().unwrap().settings.advanced.max_threads,
+            Some(expected)
+        );
+    }
+    for (manual, expected) in [
+        ("[agents]\nmax_threads = 4",4),
+        ("[agents]\nmax_concurrent_threads_per_session = 5",5),
+        ("[agents]\nmax_concurrent_threads_per_session = 5\n[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 8",8),
+    ] {
+        let fixture = Fixture::new(&format!("model_provider = 'custom'\n{manual}\n"));
+        let settings = fixture.verify(json!([{"id":"gpt-6.3-astra"}]));
+        assert_eq!(settings.advanced.max_threads, Some(expected));
+    }
 }

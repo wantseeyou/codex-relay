@@ -3,6 +3,7 @@
   "data": [
     {
       "id": "gpt-6.3-astra",
+      "additional_speed_tiers": ["fast"],
       "source": "openai/codex cb44e038f36b16ccc2141c81b10e7dd42917e0da codex-rs/models-manager/models.json",
       "display_name": "GPT-6.3-Astra",
       "context_window": 272000,
@@ -54,6 +55,7 @@
     },
     {
       "id": "gpt-6.2-sol",
+      "additional_speed_tiers": ["fast", "ultrafast"],
       "display_name": "GPT-6.2-Sol",
       "context_window": 500000,
       "max_context_window": 872000,
@@ -99,6 +101,7 @@
     },
     {
       "id": "gpt-6.2-astra",
+      "additional_speed_tiers": ["fast", "ultrafast"],
       "display_name": "GPT-6.2-Astra",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -144,6 +147,7 @@
     },
     {
       "id": "gpt-6-astra",
+      "additional_speed_tiers": ["fast", "ultrafast"],
       "display_name": "GPT-6-Astra",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -189,6 +193,7 @@
     },
     {
       "id": "gpt-6.1-sol",
+      "additional_speed_tiers": ["fast", "ultrafast"],
       "display_name": "GPT-6.1-Sol",
       "context_window": 500000,
       "max_context_window": 872000,
@@ -234,6 +239,7 @@
     },
     {
       "id": "gpt-6.1-terra",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-6.1 Terra",
       "context_window": 500000,
       "max_context_window": 872000,
@@ -279,6 +285,7 @@
     },
     {
       "id": "gpt-6-sol",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-6-Sol",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -324,6 +331,7 @@
     },
     {
       "id": "gpt-6-luna",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-6-Luna",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -365,6 +373,7 @@
     },
     {
       "id": "gpt-5.6-sol",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-5.6-Sol",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -410,6 +419,7 @@
     },
     {
       "id": "gpt-5.6-terra",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-5.6-Terra",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -455,6 +465,7 @@
     },
     {
       "id": "gpt-5.6-luna",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-5.6-Luna",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -496,6 +507,7 @@
     },
     {
       "id": "gpt-daybreak-blue-latest",
+      "additional_speed_tiers": [],
       "display_name": "Daybreak Blue",
       "context_window": 272000,
       "max_context_window": 872000,
@@ -540,6 +552,7 @@
     },
     {
       "id": "gpt-daybreak-red-latest",
+      "additional_speed_tiers": [],
       "display_name": "Daybreak Red",
       "context_window": 372000,
       "max_context_window": 372000,
@@ -584,6 +597,7 @@
     },
     {
       "id": "gpt-5.5",
+      "additional_speed_tiers": ["fast"],
       "display_name": "GPT-5.5",
       "context_window": 272000,
       "max_context_window": 272000,

@@ -9,167 +9,186 @@
     <script src="updater.js" defer></script>
   </head>
   <body>
+    <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="route-lines" viewBox="0 0 360 400">
+        <path d="M-20 66h92c62 0 70 134 160 134h120M-20 200h372M-20 334h92c62 0 70-134 160-134h120"/>
+        <circle cx="72" cy="66" r="5"/><circle cx="135" cy="200" r="5"/><circle cx="72" cy="334" r="5"/>
+      </symbol>
+      <symbol id="cube" viewBox="0 0 24 24">
+        <path d="m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/>
+      </symbol>
+      <symbol id="star" viewBox="0 0 24 24">
+        <path d="M11 3C10 9 9 11 3 12c6 1 7 3 8 9 1-6 2-8 8-9-6-1-7-3-8-9Zm7 0v5m-2.5-2.5h5"/>
+      </symbol>
+      <symbol id="sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M21 14.5A9 9 0 0 1 9.5 3 9.2 9.2 0 1 0 21 14.5Z"/>
+      </symbol>
+      <symbol id="tune" viewBox="0 0 24 24">
+        <path d="M3 6h4m4 0h10M3 18h10m4 0h4M3 12h12m4 0h2"/>
+        <circle cx="9" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>
+      </symbol>
+      <symbol id="key" viewBox="0 0 24 24">
+        <path d="M10 12a6 6 0 1 1 3 3l-2 2H8v3H4v-3z"/><circle cx="16.5" cy="7.5" r=".8"/>
+      </symbol>
+      <symbol id="history" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 1 1 4 7.5M3 4v7h6m3-4v5l3 2"/>
+      </symbol>
+      <symbol id="refresh" viewBox="0 0 24 24">
+        <path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/>
+      </symbol>
+      <symbol id="terminal" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/>
+      </symbol>
+      <symbol id="eye" viewBox="0 0 24 24">
+        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>
+      </symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="plug" viewBox="0 0 24 24"><path d="M6 9h12v4a6 6 0 1 1-12 0zm3 0V3m6 6V3m-3 16v3"/></symbol>
+      <symbol id="globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
+      </symbol>
+      <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+      <symbol id="compress" viewBox="0 0 24 24">
+        <path d="M3 3l6 6m0-5v5H4m17 12-6-6m0 5v-5h5M3 21l6-6m0 5v-5H4M21 3l-6 6m0-5v5h5"/>
+      </symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    </svg>
     <main>
-      <header class="brand">
-        <img src="logo.svg" alt="" width="48" height="48" />
-        <h1>Pty-Codex-Relay</h1>
-        <p>连接你的服务，开始工作。</p>
-      </header>
-      <section id="key-screen" aria-label="验证 API Key">
-        <h2>先验证 API Key</h2>
-        <p class="hint">
-          验证通过后即可选择配置。每次打开都会自动验证已保存的 Key。
-        </p>
-        <form id="key-form">
-          <label class="field-label" for="service">服务</label>
-          <select id="service" aria-describedby="service-address" required disabled></select>
-          <p id="service-address" class="hint address"></p>
-          <label class="field-label" for="api-key">API Key</label>
-          <div class="keybox">
-            <input
-              id="api-key"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="请输入 API Key"
-              required
-              disabled
-            />
-            <button
-              id="reveal-key"
-              class="text-button"
-              type="button"
-              aria-label="显示 Key"
-              aria-pressed="false"
-              disabled
-            >
-              显示
-            </button>
+      <aside id="sidebar" hidden>
+        <div class="brand"><img src="logo.svg" alt="" width="25" height="25" />Codex Relay</div>
+        <nav aria-label="配置导航">
+          <button id="models-nav" type="button" disabled>
+            <svg><use href="#cube"/></svg>模型配置
+          </button>
+          <button id="advanced-nav" type="button" disabled>
+            <svg><use href="#tune"/></svg>高级选项
+          </button>
+          <button id="change-key" type="button" disabled>
+            <svg><use href="#key"/></svg>服务与密钥
+          </button>
+        </nav>
+        <div class="utilities">
+          <button id="sessions" type="button" disabled><svg><use href="#history"/></svg>处理会话</button>
+          <button id="restart" type="button" disabled title="请先结束任务。Windows 必要时会结束客户端残留进程。">
+            <svg><use href="#refresh"/></svg>重启 Codex
+          </button>
+        </div>
+        <div id="update-panel" aria-label="软件更新">
+          <button id="check-update" type="button"><svg><use href="#download"/></svg>检查更新<small>1.0.13</small></button>
+          <p id="update-status" role="status" aria-live="polite">正在检查更新…</p>
+          <button id="install-update" class="primary" type="button" hidden>更新并重启 Relay</button>
+        </div>
+      </aside>
+      <div class="workspace">
+        <section id="key-screen" aria-label="验证 API Key">
+          <div id="key-header">
+            <div class="brand"><img src="logo.svg" alt="" width="25" height="25" />Codex Relay</div>
           </div>
-          <button id="verify" class="primary full" type="submit" disabled>
-            验证并进入
-          </button>
-        </form>
-      </section>
-      <section id="home-screen" aria-label="配置" hidden>
-        <div class="account">
-          <span id="verified-service">Key 已验证</span>
-          <button id="change-key" class="text-button" type="button">
-            切换服务 / Key
-          </button>
-        </div>
-        <div class="field-heading">
-          <label class="field-label" for="profile">使用配置</label>
-          <button id="preview" class="text-button" type="button">
-            预览配置
-          </button>
-        </div>
-        <select id="profile">
-          <option value="company" selected>公司配置</option>
-          <option value="official">官方配置</option>
-        </select>
-        <p id="current-label" class="hint current"></p>
-        <p id="verification-warning" class="hint" hidden></p>
-        <div id="company-settings">
-          <details id="model-options">
-            <summary>模型设置<span id="model-count"></span></summary>
-            <div class="list-heading">
-              <span>选择模型</span>
+          <svg class="routes" viewBox="0 0 360 400" aria-hidden="true"><use href="#route-lines"/></svg>
+          <svg class="routes outbound" viewBox="0 0 360 400" aria-hidden="true"><use href="#route-lines"/></svg>
+          <form id="key-form">
+            <div class="connect-icon"><svg><use href="#key"/></svg></div>
+            <h1>服务与密钥</h1>
+            <p class="hint">验证后加载可用模型。下次打开时会自动验证已保存的密钥。</p>
+            <label class="field-label" for="service">服务</label>
+            <select id="service" aria-describedby="service-address" required disabled></select>
+            <p id="service-address" class="hint address"></p>
+            <label class="field-label" for="api-key">API Key</label>
+            <div class="keybox">
+              <input id="api-key" type="password" autocomplete="off" spellcheck="false"
+                placeholder="请输入所选服务的 API Key" required disabled />
+              <button id="reveal-key" class="text-button" type="button"
+                aria-label="显示 Key" aria-pressed="false" disabled>显示</button>
             </div>
-            <p class="hint">GPT 默认勾选图片；其他模型可手动开启。更改后点击“应用配置”。</p>
-            <div id="model-list" class="models" aria-label="展示的模型"></div>
-            <p id="models-hint" class="hint model-hint"></p>
-            <div class="advanced-fields default-fields">
-              <label class="field-label" for="default-model">默认模型</label>
-              <select id="default-model"></select>
-              <label class="field-label" for="default-reasoning">默认思考强度</label>
-              <select id="default-reasoning"></select>
+            <button id="verify" class="primary full" type="submit" disabled>验证并进入</button>
+            <div id="key-status"></div>
+          </form>
+        </section>
+        <section id="home-screen" aria-label="配置" hidden>
+          <header>
+            <h1 id="model-heading"><svg><use href="#terminal"/></svg>Codex</h1>
+            <h1 id="advanced-heading" hidden><svg><use href="#tune"/></svg>高级选项</h1>
+            <span id="current-label" class="current"></span>
+            <div class="actions">
+              <button id="preview" type="button"><svg><use href="#eye"/></svg>预览配置</button>
+              <button id="apply" class="primary" type="button"><svg><use href="#check"/></svg>应用配置</button>
             </div>
-          </details>
-          <details id="advanced-options">
-            <summary>高级选项</summary>
-            <div class="advanced-fields">
-              <label class="field-label" for="subagent-model">子代理模型</label>
-              <select id="subagent-model"></select>
-              <label class="field-label" for="subagent-reasoning"
-                >子代理推理等级</label
-              >
-              <select id="subagent-reasoning"></select>
-              <label class="field-label" for="max-threads"
-                >子代理并发上限</label
-              >
-              <input
-                id="max-threads"
-                type="number"
-                min="1"
-                max="4294967295"
-                step="1"
-                placeholder="留空使用 Codex 默认值"
-              />
-              <label class="field-label" for="auto-review-model"
-                >自动审批模型</label
-              >
-              <select id="auto-review-model"></select>
-              <p class="hint">
-                只选择审批使用的模型，不改变原有审批权限。模型需在上方勾选。
-              </p>
-              <label class="field-label" for="model-truncation-token-limit"
-                >模型目录截断上限（tokens）</label
-              >
-              <input
-                id="model-truncation-token-limit"
-                type="number"
-                min="1"
-                max="4294967295"
-                step="1"
-                placeholder="10000（官方默认）"
-              />
-              <p class="hint">
-                独立设置模型目录的截断预算。默认 10000 tokens，可填写 20000 等更大数值。
-              </p>
-              <label class="field-label" for="tool-output-token-limit"
-                >工具输出上限（tokens）</label
-              >
-              <input
-                id="tool-output-token-limit"
-                type="number"
-                min="1"
-                max="4294967295"
-                step="1"
-                placeholder="留空不覆盖 Codex 默认值"
-              />
-              <p class="hint">
-                新用户默认 20000，清空则移除 tool_output_token_limit。Codex 运行时优先使用此值，模型目录文件保留单独的截断值。
-              </p>
+          </header>
+          <div id="verification-warning" role="alert" hidden></div>
+          <div id="profile-toolbar" class="toolbar">
+            <div class="segments" role="group" aria-label="使用配置">
+              <button id="profile-company" type="button"><svg><use href="#plug"/></svg>公司配置</button>
+              <button id="profile-official" type="button"><svg><use href="#globe"/></svg>官方配置</button>
+            </div>
+            <span id="model-count"></span>
+            <label id="search-box">
+              <svg><use href="#search"/></svg>
+              <input id="model-search" type="search" placeholder="搜索模型" aria-label="搜索模型" />
+            </label>
+          </div>
+          <div id="company-settings">
+            <div id="model-options">
+              <p id="models-hint" class="hint" hidden></p>
+              <div id="model-list" aria-label="展示的模型"></div>
+              <p id="no-matches" class="hint" hidden>没有匹配的模型，请换个关键词。</p>
+              <div id="model-controls" hidden>
+                <div id="reasoning-row" class="control-row">
+                  <span>思考强度</span>
+                  <div id="default-reasoning" class="choices" role="group" aria-label="默认思考强度"></div>
+                </div>
+                <div class="control-row">
+                  <span id="speed-label">响应速度</span>
+                  <div id="service-tier" class="choices" role="group" aria-label="响应速度"
+                    title="加速由服务端决定，可能增加用量"></div>
+                  <span id="compaction-status"><svg><use href="#compress"/></svg><span id="compaction-label"></span></span>
+                </div>
+              </div>
+            </div>
+            <div id="advanced-options" hidden>
+              <h2>子代理与审批</h2>
+              <div class="fields">
+                <label>子代理模型<select id="subagent-model"></select></label>
+                <label>子代理推理等级<select id="subagent-reasoning"></select></label>
+                <label>子代理并发上限<input id="max-threads" type="number" min="1"
+                  max="4294967295" step="1" placeholder="留空恢复默认值 3" /></label>
+                <label>自动审批模型<select id="auto-review-model"></select></label>
+              </div>
+              <p class="hint">子代理和自动审批模型需在模型配置中勾选。更换审批模型不会改变审批权限。</p>
+              <h2>输出预算</h2>
+              <div class="fields">
+                <label>模型目录截断上限（tokens）<input id="model-truncation-token-limit" type="number"
+                  min="1" max="4294967295" step="1" placeholder="10000（官方默认）" /></label>
+                <label>工具输出上限（tokens）<input id="tool-output-token-limit" type="number"
+                  min="1" max="4294967295" step="1" placeholder="留空不覆盖 Codex 默认值" /></label>
+              </div>
+              <p class="hint">两项独立设置。Codex 优先使用工具输出上限，清空后移除该覆盖值。</p>
               <label class="remote-option">
-                <input id="remote-compaction" type="checkbox" />
-                <span>启用远程压缩</span>
+                <input id="remote-compaction" type="checkbox" aria-describedby="remote-hint" />远程压缩 V2
               </label>
-              <p class="hint">
-                需公司服务支持 Responses V2
-                压缩协议。关闭时使用客户端摘要压缩，内置图片功能保持独立。
-              </p>
+              <p id="remote-hint" class="hint"></p>
               <label class="remote-option">
-                <input id="preserve-login" type="checkbox" aria-describedby="preserve-login-hint" />
-                <span>保留登录态</span>
+                <input id="preserve-login" type="checkbox" aria-describedby="preserve-login-hint" />保留登录态
               </label>
               <p id="preserve-login-hint" class="hint">
-                默认关闭，持续模式无需开启。开启前请先在 Codex 登录，模型请求仍用公司 Key。已有 Free 登录会限制内置生图；关闭此项不会清除登录文件。
+                默认关闭，持续模式无需开启。开启前请先在 Codex 登录，模型请求仍用公司 Key。Free 登录会限制内置生图；关闭此项不会清除登录文件。
               </p>
             </div>
-          </details>
-        </div>
-        <p id="official-hint" class="hint official-hint" hidden>
-          使用 Codex 官方服务。已有官方配置会原样保留。
-        </p>
-        <p class="hint">应用仅保存配置。重启使用已应用的配置；会话归属需单独处理。请先结束任务，Windows 必要时会结束客户端残留进程。</p>
-        <div class="actions">
-          <button id="apply" class="primary" type="button">应用配置</button>
-          <button id="restart" type="button">重启 Codex</button>
-          <button id="sessions" type="button">处理会话</button>
-        </div>
-      </section>
-      <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
+          </div>
+          <div id="official-hint" hidden>
+            <div class="connect-icon"><svg><use href="#globe"/></svg></div>
+            <h2>使用 Codex 官方服务</h2>
+            <p class="hint">应用后恢复切换前的官方配置。公司模型、速度和远程压缩设置仅用于公司配置。</p>
+          </div>
+        </section>
+        <footer id="statusbar" hidden>
+          <span id="verified-service" hidden></span>
+          <p id="feedback" role="status" aria-live="polite">正在读取配置…</p>
+        </footer>
+      </div>
     </main>
     <dialog id="preview-dialog" aria-labelledby="preview-title">
       <div class="preview-heading">
@@ -222,13 +241,5 @@
         <code id="operation-log-path"></code>
       </details>
     </dialog>
-    <section id="update-panel" aria-label="软件更新">
-      <p id="update-status" role="status" aria-live="polite">正在检查更新…</p>
-      <button id="install-update" type="button" hidden>更新并重启 Relay</button>
-    </section>
-    <footer>
-      <span>Pty-Codex-Relay <small>1.0.12</small></span
-      ><button id="check-update" class="text-button" type="button">检查更新</button>
-    </footer>
   </body>
 </html>

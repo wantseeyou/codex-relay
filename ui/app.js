@@ -12,6 +12,10 @@ let busy = false;
 let ready = false;
 let verified = false;
 let currentProfile = "unconfigured";
+let profile = "company";
+let advancedOpen = false;
+let modelRows = [];
+const modelControls = $("model-controls");
 let operation = null;
 let operationTrigger = null;
 let operationId = 0;
@@ -39,10 +43,22 @@ async function invoke(command, args = {}) {
 function renderAccess() {
   $("key-screen").hidden = verified;
   $("home-screen").hidden = !verified;
+  $("sidebar").hidden = !verified;
+  $("statusbar").hidden = !verified;
+  // 验证页独占窗口，但仍可更新软件，并就近显示连接错误。
+  const updateHost = verified ? $("sidebar") : $("key-header");
+  const statusHost = verified ? $("statusbar") : $("key-status");
+  if ($("update-panel").parentElement !== updateHost) updateHost.append($("update-panel"));
+  if ($("feedback").parentElement !== statusHost) statusHost.append($("feedback"));
   document.querySelectorAll("button,input,select").forEach((element) => {
     element.disabled =
       busy || !ready || (!verified && $("home-screen").contains(element));
   });
+  $("verified-service").hidden = !verified;
+  for (const id of ["models-nav", "advanced-nav", "change-key", "sessions", "restart"])
+    $(id).disabled = busy || !verified;
+  $("advanced-nav").disabled = busy || !verified || profile !== "company";
+  $("remote-compaction").disabled = busy || !verified || fixedCompaction();
   $("start-sessions").disabled =
     busy || !ready || !verified || !$("session-profile").value;
   $("close-operation").disabled = busy;
@@ -207,7 +223,7 @@ async function runOperation(title, command, args = {}, onComplete) {
   }
 }
 
-// 显示实际配置状态，不将下拉选择当作已经应用。
+// 显示实际配置状态，不将正在编辑的方案当作已经应用。
 function renderCurrent(view) {
   currentProfile = view.current;
   $("current-label").textContent =
@@ -216,105 +232,252 @@ function renderCurrent(view) {
     "配置文件：" + view.configPath + "；备份目录：" + view.backupPath;
 }
 
-// 保留仍被勾选的默认模型，否则使用第一个已选模型。
-function renderSelection() {
-  const selected = settings.models.filter((model) => model.selected);
-  const defaultModel = selected.some(
-    (model) => model.id === settings.defaultModel,
-  )
-    ? settings.defaultModel
-    : selected[0]?.id || "";
-  if (settings.defaultModel !== defaultModel) settings.defaultReasoning = null;
-  settings.defaultModel = defaultModel;
-  $("default-model").replaceChildren(...selected.map(model => new Option(model.displayName || model.id, model.id)));
-  $("default-model").value = defaultModel;
-  const model = selected.find(model => model.id === defaultModel);
-  const reasoning = $("default-reasoning");
-  reasoning.replaceChildren(new Option("使用模型默认等级" + (model?.defaultReasoningLevel ? "（" + model.defaultReasoningLevel + "）" : ""), ""));
-  (model?.reasoningLevels || []).forEach(level => reasoning.append(new Option(level === "persistent" ? "持续模式（persistent）" : level, level)));
-  if (!model?.reasoningLevels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
-  reasoning.value = settings.defaultReasoning || "";
-  $("model-count").textContent = "已选 " + selected.length + " 个";
-  const imageReady = selected.some((model) => model.imageInput);
-  $("models-hint").textContent = selected.length
-    ? "默认模型：" +
-      defaultModel +
-      (imageReady
-        ? "。图片能力按勾选结果写入，点击应用后生效。"
-        : "。内置图片工具需要支持图片输入的模型。")
-    : "请至少选择一个模型。";
+// 装饰图标仅引用本地 SVG，不将服务端的模型名拼入 HTML。
+function icon(id) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "#" + id);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
+
+// 有任意收录 GPT 被勾选时，整个公司 Provider 固定启用压缩。
+function fixedCompaction() {
+  return settings.models.some((model) =>
+    model.selected && model.officialMetadata && model.id.startsWith("gpt-"));
+}
+
+// 锁定期间仅显示有效压缩状态，不改写非预设模型的手动偏好。
+function renderCompaction() {
+  const fixed = fixedCompaction();
+  const enabled = fixed || settings.advanced.remoteCompaction === true;
+  $("remote-compaction").checked = enabled;
+  $("remote-compaction").disabled = busy || !verified || fixed;
+  $("remote-hint").textContent = fixed
+    ? "已勾选官方目录中的 GPT，所有公司模型固定使用 Responses V2 远程压缩。"
+    : "对整个公司服务生效。需服务支持 Responses V2，关闭时由客户端生成摘要。";
+  $("compaction-status").title = $("remote-hint").textContent;
+  $("compaction-label").textContent = fixed ? "远程压缩 V2 · 固定开启"
+    : enabled ? "远程压缩 V2 · 已开启" : "远程压缩 · 已关闭";
+}
+
+// 一次展示全部有效档位；点击只切换选中态，保留键盘焦点。
+function renderChoices(id, choices, selected, change) {
+  const group = $(id);
+  const buttons = choices.map(([value, label, title]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.value = value;
+    button.textContent = label;
+    if (title) button.title = title;
+    if (value === "priority" || value === "ultrafast") button.prepend(icon("bolt"));
+    button.setAttribute("aria-pressed", String(value === selected));
+    button.addEventListener("click", () => {
+      change(value || null);
+      for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+    });
+    return button;
+  });
+  group.replaceChildren(...buttons);
+}
+
+// 根据默认模型生成推理和速度选项，Ultra 与 Fast 可独立选择。
+function renderTiers(model) {
+  const levels = model.reasoningLevels || [];
+  const tiers = model.serviceTiers || [];
+  if (!levels.includes(settings.defaultReasoning)) settings.defaultReasoning = null;
+  if (!tiers.includes(settings.advanced.serviceTier)) settings.advanced.serviceTier = null;
+  // 没有可选能力时只隐藏对应控件，模型本身仍可作为主模型或子代理。
+  $("reasoning-row").hidden = !levels.length;
+  $("speed-label").hidden = !tiers.length;
+  $("service-tier").hidden = !tiers.length;
+  const defaultLevel = model.defaultReasoningLevel;
+  const reasoning = [["", defaultLevel ? "默认 · " + defaultLevel : "默认"]];
+  for (const level of levels) {
+    const label = level === "persistent" ? "持续模式"
+      : level === "xhigh" ? "XHigh" : level[0].toUpperCase() + level.slice(1);
+    reasoning.push([level, label, level === "persistent" ? "持续模式（persistent）" : level]);
+  }
+  renderChoices("default-reasoning", reasoning, settings.defaultReasoning || "",
+    (value) => { settings.defaultReasoning = value; });
+  const speeds = [["", "标准", "不指定额外速度档位"]];
+  if (tiers.includes("priority")) speeds.push(["priority", "Fast", "请求优先处理，加速取决于服务端"]);
+  if (tiers.includes("ultrafast")) speeds.push(["ultrafast", "Ultrafast", "需服务端支持 Ultrafast"]);
+  renderChoices("service-tier", speeds, settings.advanced.serviceTier || "",
+    (value) => { settings.advanced.serviceTier = value; });
+}
+
+// 搜索仅改变可见行，不改变勾选范围和应用时的默认模型。
+function filterModels() {
+  const term = $("model-search").value.trim().toLowerCase();
+  for (const { model, row } of modelRows) {
+    row.hidden = !model.id.toLowerCase().includes(term) &&
+      !(model.displayName || "").toLowerCase().includes(term);
+  }
+  $("no-matches").hidden = modelRows.some(({ row }) => !row.hidden);
+}
+
+// 默认模型下线或被取消时回退到已选项，不沿用上一型号的加速或推理选择。
+function renderSelection(next = settings.defaultModel) {
+  const selected = modelRows.filter(({ model }) => model.selected);
+  const main = selected.find(({ model }) => model.id === next) || selected[0];
+  const id = main?.model.id || "";
+  if (settings.defaultModel !== id) {
+    settings.defaultReasoning = null;
+    settings.advanced.serviceTier = null;
+    $("model-list").scrollTop = 0;
+  }
+  settings.defaultModel = id;
+  for (const { model, row, check, action } of modelRows) {
+    const active = model.id === id;
+    check.checked = model.selected;
+    row.dataset.active = String(active);
+    action.textContent = active ? "默认模型" : "设为默认";
+    action.setAttribute("aria-label", model.id + " " + action.textContent);
+    action.setAttribute("aria-pressed", String(active));
+  }
+  modelControls.hidden = !main;
+  // 复验后可能没有选中项；保留控件在文档中，便于重新选择和同步压缩状态。
+  if (!main) $("model-options").append(modelControls);
+  if (main) {
+    main.row.append(modelControls);
+    renderTiers(main.model);
+  }
+  $("model-count").textContent = "上游 " + modelRows.length + " 个模型 · 已选 " + selected.length + " 个";
+  $("models-hint").hidden = !!main;
+  $("models-hint").textContent = "勾选要在 Codex 中显示的模型，点击模型名可设为默认。";
   renderAdvanced();
 }
 
-// 分别选择展示模型与图片输入能力，避免图片勾选误触模型选择。
-function renderModels() {
-  const list = $("model-list");
-  list.replaceChildren();
-  settings.models.forEach((model) => {
-    const row = document.createElement("div");
-    row.className = "model-row";
-    const selection = document.createElement("label");
-    selection.className = "model-selection";
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = model.selected;
-    check.addEventListener("change", () => {
-      model.selected = check.checked;
-      renderSelection();
-    });
-    const copy = document.createElement("span");
-    copy.className = "model-copy";
-    const name = document.createElement("span");
-    name.textContent = model.displayName || model.id;
-    copy.append(name);
-    const metadata = document.createElement("small");
-    metadata.textContent = model.contextWindow
-      ? model.id + " · 上下文窗口 " + model.contextWindow.toLocaleString()
-      : model.id + " · 窗口未声明";
-    copy.append(metadata);
-    selection.append(check, copy);
-    const capability = document.createElement("label");
-    capability.className = "model-image";
-    const imageCheck = document.createElement("input");
-    imageCheck.type = "checkbox";
-    imageCheck.checked = model.imageInput;
-    imageCheck.setAttribute("aria-label", model.id + " 支持图片");
-    imageCheck.addEventListener("change", () => {
-      model.imageInput = imageCheck.checked;
-      model.imageInputOverride = imageCheck.checked;
-      model.imageCapabilityKnown = true;
-      renderSelection();
-    });
-    const imageLabel = document.createElement("span");
-    imageLabel.textContent = "支持图片";
-    capability.append(imageCheck, imageLabel);
-    row.append(selection, capability);
-    list.append(row);
+// 展示模型、默认模型和图片能力是三项独立选择；点击名称可直接勾选并设为默认。
+function createModelRow(model) {
+  const row = document.createElement("div");
+  row.className = "model-row";
+  const selection = document.createElement("div");
+  selection.className = "model-selection";
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.setAttribute("aria-label", "在 Codex 中显示 " + model.id);
+  check.addEventListener("change", () => {
+    model.selected = check.checked;
+    renderSelection();
   });
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "model-copy";
+  copy.title = "设为默认模型：" + model.id;
+  const glyph = document.createElement("span");
+  glyph.className = "model-icon";
+  const family = model.id.split("-").at(-1);
+  const symbols = { astra: "star", sol: "sun", terra: "globe", luna: "moon" };
+  const symbol = model.officialMetadata && Object.hasOwn(symbols, family) ? symbols[family] : "cube";
+  glyph.dataset.symbol = symbol;
+  glyph.append(icon(symbol));
+  const title = document.createElement("span");
+  title.className = "model-name";
+  const name = document.createElement("strong");
+  name.textContent = model.displayName || model.id;
+  const metadata = document.createElement("small");
+  metadata.textContent = model.id;
+  metadata.hidden = name.textContent === model.id;
+  title.append(name, metadata);
+  copy.append(glyph, title);
+  selection.append(check, copy);
+
+  const capability = document.createElement("label");
+  capability.className = "model-image";
+  const imageCheck = document.createElement("input");
+  imageCheck.type = "checkbox";
+  imageCheck.checked = model.imageInput;
+  imageCheck.setAttribute("aria-label", model.id + " 支持图片");
+  imageCheck.addEventListener("change", () => {
+    model.imageInput = imageCheck.checked;
+    model.imageInputOverride = imageCheck.checked;
+    model.imageCapabilityKnown = true;
+  });
+  const imageLabel = document.createElement("span");
+  imageLabel.textContent = "图片输入";
+  capability.append(imageCheck, imageLabel);
+
+  const context = document.createElement("span");
+  context.className = "model-context";
+  context.textContent = model.contextWindow
+    ? (model.contextWindow % 1000 === 0 ? model.contextWindow / 1000 + "K"
+      : model.contextWindow.toLocaleString()) + " 上下文"
+    : "窗口未声明";
+  if (model.maxContextWindow) context.title = "最大上下文：" + model.maxContextWindow.toLocaleString();
+  const action = document.createElement("button");
+  action.type = "button";
+  action.className = "model-action";
+  // 设为默认同时保证目标在目录中，避免产生未勾选的默认模型。
+  const activate = () => {
+    if (settings.defaultModel === model.id) return;
+    model.selected = true;
+    renderSelection(model.id);
+  };
+  copy.addEventListener("click", activate);
+  action.addEventListener("click", activate);
+  row.append(selection, capability, context, action);
+  return { model, row, check, action };
+}
+
+// 仅在验证或应用返回新目录时重建行，按 GPT 版本倒序展示，不改变写入顺序。
+function renderModels() {
+  $("model-search").value = "";
+  const order = new Intl.Collator("en", { numeric: true });
+  // 型号只来自本次服务响应，官方表不参与增删、过滤或替换。
+  const sorted = [...settings.models].sort((a, b) => {
+    const first = /^gpt-\d/.test(a.id);
+    const second = /^gpt-\d/.test(b.id);
+    if (first !== second) return first ? -1 : 1;
+    return first ? order.compare(b.id, a.id) : 0;
+  });
+  // 已下线的型号不再出现在下拉框；只调整当前编辑状态，应用前不改 Codex 配置。
+  const advanced = settings.advanced;
+  if (advanced.subagentModel && !sorted.some((model) => model.id === advanced.subagentModel)) {
+    advanced.subagentModel = null;
+    advanced.subagentReasoning = null;
+  }
+  if (advanced.autoReviewModel && !sorted.some((model) => model.id === advanced.autoReviewModel))
+    advanced.autoReviewModel = null;
+  modelRows = sorted.map(createModelRow);
+  $("model-list").replaceChildren(...modelRows.map(({ row }) => row));
+  filterModels();
   renderSelection();
 }
 
-// 官方模式隐藏模型选择，公司模式直接显示。
+// 切换编辑页不应用配置；官方模式不展示公司模型的高级参数。
 function renderProfile() {
-  const company = $("profile").value === "company";
+  const company = profile === "company";
+  $("advanced-nav").disabled = busy || !verified || !company;
+  $("profile-company").setAttribute("aria-pressed", String(company));
+  $("profile-official").setAttribute("aria-pressed", String(!company));
+  $("models-nav").setAttribute("aria-pressed", String(verified && !advancedOpen));
+  $("advanced-nav").setAttribute("aria-pressed", String(verified && advancedOpen));
   $("company-settings").hidden = !company;
   $("official-hint").hidden = company;
+  $("model-heading").hidden = advancedOpen;
+  $("current-label").hidden = advancedOpen;
+  $("advanced-heading").hidden = !advancedOpen;
+  $("profile-toolbar").hidden = advancedOpen;
+  $("model-options").hidden = advancedOpen;
+  $("model-count").hidden = !company;
+  $("search-box").hidden = !company;
+  $("advanced-options").hidden = !advancedOpen;
 }
 
-// 为高级模型选项显示接口实际可用的模型，并提示失效的历史选择。
+// 高级模型选项只采用本次验证返回的上游列表。
 function renderModelOptions(id, label, selected) {
   const select = $(id);
   select.replaceChildren(new Option(label, ""));
-  settings.models.forEach((model) => {
+  for (const { model } of modelRows) {
     select.append(new Option(model.displayName || model.id, model.id));
-  });
-  if (selected && !settings.models.some((model) => model.id === selected)) {
-    select.append(new Option(selected + "（已不可用）", selected));
   }
   select.value = selected || "";
 }
 
-// 展示默认收起的高级选项，推理等级来自已合并的模型能力。
+// 高级页与模型列表共享选择，子代理使用其自身模型的推理等级。
 function renderAdvanced() {
   const advanced = settings.advanced;
   renderModelOptions(
@@ -327,12 +490,8 @@ function renderAdvanced() {
     "主模型自己审批（默认）",
     advanced.autoReviewModel,
   );
-  const selected = settings.models.filter((model) => model.selected);
-  const mainId = selected.some((model) => model.id === settings.defaultModel)
-    ? settings.defaultModel
-    : selected[0]?.id;
   const model = settings.models.find(
-    (model) => model.id === (advanced.subagentModel || mainId),
+    (model) => model.id === (advanced.subagentModel || settings.defaultModel),
   );
   const reasoning = $("subagent-reasoning");
   reasoning.replaceChildren(new Option("使用默认等级", ""));
@@ -343,25 +502,20 @@ function renderAdvanced() {
     advanced.subagentReasoning &&
     !model?.reasoningLevels.includes(advanced.subagentReasoning)
   ) {
-    reasoning.append(
-      new Option(
-        advanced.subagentReasoning + "（当前模型不支持）",
-        advanced.subagentReasoning,
-      ),
-    );
+    // 切换或刷新型号后不继续展示已经失效的推理档位。
+    advanced.subagentReasoning = null;
   }
   reasoning.value = advanced.subagentReasoning || "";
   $("max-threads").value = advanced.maxThreads ?? "";
   $("model-truncation-token-limit").value = advanced.modelTruncationTokenLimit ?? "";
   $("tool-output-token-limit").value = advanced.toolOutputTokenLimit ?? "";
-  $("remote-compaction").checked = advanced.remoteCompaction;
+  renderCompaction();
   $("preserve-login").checked = advanced.preserveLogin === true;
 }
 
 // 从当前界面提取统一的预览或应用参数。
 function configSelection() {
   if (!verified) throw new Error("请先验证 API Key");
-  const profile = $("profile").value;
   const modelIds = settings.models
     .filter((model) => model.selected)
     .map((model) => model.id);
@@ -436,9 +590,10 @@ async function verify() {
   $("reveal-key").setAttribute("aria-label", "显示 Key");
   $("reveal-key").setAttribute("aria-pressed", "false");
   renderModels();
-  renderProfile();
   verified = true;
-  message("验证通过，选择配置后点击应用", "success");
+  advancedOpen = false;
+  renderProfile();
+  message("应用仅保存配置，重启 Codex 后生效。");
 }
 
 // 启动时读取状态并自动复验已保存的 Key，新用户默认公司配置。
@@ -447,14 +602,14 @@ async function load() {
   settings = view.settings;
   $("api-key").value = settings.apiKey;
   renderServices(view);
-  $("profile").value = view.current === "official" ? "official" : "company";
+  profile = view.current === "official" ? "official" : "company";
   renderCurrent(view);
   ready = true;
   if (settings.apiKey.trim()) {
     message("正在验证已保存的 Key…");
     await verify();
   } else {
-    message("请选择服务并填写 Key，验证通过后继续");
+    message("");
   }
 }
 
@@ -489,22 +644,28 @@ $("change-key").addEventListener("click", () =>
     verified = false;
     renderAccess();
     await invoke("lock_session");
+    renderProfile();
     $("api-key").type = "password";
-    message("可切换服务或修改 Key，验证通过后才能继续");
+    message("");
   }, "正在锁定配置…"),
 );
-$("profile").addEventListener("change", () => {
+$("model-search").addEventListener("input", filterModels);
+$("models-nav").addEventListener("click", () => {
+  advancedOpen = false;
   renderProfile();
-  message("已选择" + labels[$("profile").value] + "，点击应用后生效");
 });
-$("default-model").addEventListener("change", () => {
-  settings.defaultModel = $("default-model").value;
-  settings.defaultReasoning = null;
-  renderSelection();
+$("advanced-nav").addEventListener("click", () => {
+  advancedOpen = true;
+  renderProfile();
 });
-$("default-reasoning").addEventListener("change", () => {
-  settings.defaultReasoning = $("default-reasoning").value || null;
-});
+for (const target of ["company", "official"]) {
+  $("profile-" + target).addEventListener("click", () => {
+    profile = target;
+    advancedOpen = false;
+    renderProfile();
+    message("已选择" + labels[profile] + "，点击应用后生效");
+  });
+}
 $("subagent-model").addEventListener("change", () => {
   settings.advanced.subagentModel = $("subagent-model").value || null;
   settings.advanced.subagentReasoning = null;
@@ -529,7 +690,8 @@ $("tool-output-token-limit").addEventListener("input", () => {
     $("tool-output-token-limit").value === "" ? null : Number($("tool-output-token-limit").value);
 });
 $("remote-compaction").addEventListener("change", () => {
-  settings.advanced.remoteCompaction = $("remote-compaction").checked;
+  if (!fixedCompaction()) settings.advanced.remoteCompaction = $("remote-compaction").checked;
+  renderCompaction();
 });
 $("preserve-login").addEventListener("change", () => {
   settings.advanced.preserveLogin = $("preserve-login").checked;

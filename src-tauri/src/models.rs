@@ -15,7 +15,7 @@ pub struct Model {
     /// 模型显示名，缺失时使用实际模型 ID。
     #[serde(default)]
     pub display_name: String,
-    /// 是否存在可供补全缺失参数的随包官方记录。
+    /// 是否匹配随包官方目录；命中的 GPT 固定使用该型号的推理、速度和窗口。
     #[serde(default)]
     pub official_metadata: bool,
     /// 是否显示在 Codex 模型列表中。
@@ -41,19 +41,19 @@ pub struct Model {
     pub multi_agent_version: Option<String>,
     /// 模型 Ultra 模式下使用的子代理推理等级。
     pub multi_agent_reasoning_effort: Option<String>,
-    /// 模型支持的推理强度，接口声明优先；6.3 Astra 固定补入 persistent。
+    /// 可选推理等级，已收录的 GPT 以官方列表和顺序为准。
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
     /// 区分未声明和明确不支持推理，避免空列表被旧配置覆盖。
     #[serde(default)]
     pub reasoning_levels_known: bool,
-    /// 旧六档目录尚未应用替换；复验时保留升级结果，成功应用时清除。
+    /// 官方支持的额外速度档位，使用 config.toml 的 priority / ultrafast 标识。
     #[serde(default)]
-    pub pending_reasoning_upgrade: bool,
+    pub service_tiers: Vec<String>,
     /// 工具调用模式，缺失时 GPT 使用 Code Mode，其他模型跟随客户端。
     #[serde(default)]
     pub tool_mode: Option<String>,
-    /// 模型默认推理强度，接口声明优先。
+    /// 目录默认推理强度，独立于用户在根配置中指定的等级。
     #[serde(default)]
     pub default_reasoning_level: Option<String>,
 }
@@ -239,7 +239,16 @@ pub fn parse_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
             reasoning_levels_known: row
                 .get("supported_reasoning_levels")
                 .is_some_and(Value::is_array),
-            pending_reasoning_upgrade: false,
+            service_tiers: row["additional_speed_tiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|tier| match tier.as_str()? {
+                    "fast" => Some("priority".into()),
+                    "ultrafast" => Some("ultrafast".into()),
+                    _ => None,
+                })
+                .collect(),
             tool_mode: row
                 .get("tool_mode")
                 .and_then(Value::as_str)
@@ -316,32 +325,32 @@ pub fn inherit_metadata(model: &mut Model, previous: &Model) {
     }
 }
 
-// 识别 6.3 Astra 的旧六档兜底格式；来源仍需结合保存标记和本次接口声明判断。
-pub fn has_legacy_astra_reasoning(model: &Model) -> bool {
-    model.id == "gpt-6.3-astra"
-        && model.reasoning_levels == ["low", "medium", "high", "xhigh", "max", "ultra"]
-        && model.default_reasoning_level.as_deref() == Some("medium")
-}
-
-// 按型号补全官方能力；6.3 Astra 沿用空档位补全，并固定提供持续模式。
-pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
+// 精确匹配官方 GPT 型号；旧目录和服务端的残缺档位不能改变公司预设。
+fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     model.official_metadata = official.is_some();
     if let Some(official) = official {
-        // 只有 6.3 Astra 沿用空列表可补全的兼容规则，其他型号的明确空列表仍有约束力。
-        if model.id == "gpt-6.3-astra" && model.reasoning_levels.is_empty() {
-            model.reasoning_levels_known = false;
-        }
         inherit_metadata(model, official);
     }
-    // 6.3 Astra 固定提供持续模式，避免接口或旧目录的非空列表隐藏该选项；不改变原有档位和默认值。
-    if model.id == "gpt-6.3-astra"
-        && !model
-            .reasoning_levels
-            .iter()
-            .any(|level| level == "persistent")
-    {
-        model.reasoning_levels.push("persistent".into());
-        model.reasoning_levels_known = true;
+    // 额外速度只由随包表授权；未知型号不继承相似型号或历史目录的速度、窗口和预算。
+    model.service_tiers.clear();
+    if model.id.starts_with("gpt-") {
+        model.context_window = official.and_then(|row| row.context_window);
+        model.max_context_window = official.and_then(|row| row.max_context_window);
+        model.truncation_token_limit = official.and_then(|row| row.truncation_token_limit);
+        if let Some(row) = official {
+            model.reasoning_levels.clone_from(&row.reasoning_levels);
+            model.reasoning_levels_known = true;
+            model
+                .default_reasoning_level
+                .clone_from(&row.default_reasoning_level);
+            model
+                .multi_agent_version
+                .clone_from(&row.multi_agent_version);
+            model
+                .multi_agent_reasoning_effort
+                .clone_from(&row.multi_agent_reasoning_effort);
+            model.service_tiers.clone_from(&row.service_tiers);
+        }
     }
     if model.display_name.is_empty() {
         model.display_name = model.id.clone();
@@ -358,21 +367,15 @@ pub fn complete_metadata(model: &mut Model, official: Option<&Model>) {
     }
 }
 
-// 按模型 ID 固定 GPT 的官方窗口和目录预算，接口与历史值不能覆盖这些参数。
-pub fn apply_official_limits(models: &mut [Model]) -> Result<(), String> {
+// 复验、预览和应用共用同一份随包能力表，不增加服务未返回的模型。
+pub fn apply_official_capabilities(models: &mut [Model]) -> Result<(), String> {
     let official = parse_models(include_bytes!("../assets/model-capabilities.json"))?;
     let official: BTreeMap<_, _> = official
         .iter()
         .map(|model| (model.id.as_str(), model))
         .collect();
-    for model in models
-        .iter_mut()
-        .filter(|model| model.id.starts_with("gpt-"))
-    {
-        let known = official.get(model.id.as_str());
-        model.context_window = known.and_then(|model| model.context_window);
-        model.max_context_window = known.and_then(|model| model.max_context_window);
-        model.truncation_token_limit = known.and_then(|model| model.truncation_token_limit);
+    for model in models {
+        complete_metadata(model, official.get(model.id.as_str()).copied());
     }
     Ok(())
 }
@@ -403,6 +406,22 @@ pub fn catalog(
             .or_else(|| model.reasoning_levels.first());
         if let Some(level) = default_level {
             value["default_reasoning_level"] = json!(level);
+        }
+        // 新内核按 service_tiers 校验请求，旧版选择器读取 additional_speed_tiers。
+        if !model.service_tiers.is_empty() {
+            let mut tiers = Vec::new();
+            let mut speeds = Vec::new();
+            for tier in &model.service_tiers {
+                let (speed, name) = match tier.as_str() {
+                    "priority" => ("fast", "Fast"),
+                    "ultrafast" => ("ultrafast", "Ultrafast"),
+                    _ => continue,
+                };
+                speeds.push(speed);
+                tiers.push(json!({"id":tier, "name":name, "description":name}));
+            }
+            value["service_tiers"] = json!(tiers);
+            value["additional_speed_tiers"] = json!(speeds);
         }
         if let Some(mode) = &model.tool_mode {
             value["tool_mode"] = json!(mode);

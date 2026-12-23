@@ -6,7 +6,8 @@
 
 - `GET /v1/models` 返回 `data` 数组，条目至少含 `id`。
 - 对话使用 Codex 所需的 `POST /v1/responses` 及流式响应；不需要本地代理转换。
-- 模型可用名单始终取自此接口。建议在条目中提供 `input_modalities`、`context_window`、`max_context_window`、`supported_reasoning_levels`、`default_reasoning_level` 和 `tool_mode`。GPT 默认/最大上下文窗口仅使用精确匹配的官方参数，不采用接口或历史窗口；未知 GPT 等待手动更新官方表。其他能力接口声明优先，再补全当前目录、已保存配置和官方参数；`gpt-6.3-astra` 固定补入 `persistent`。除 6.3 Astra 沿用空档位补全规则外，上游或手工明确的空推理列表不会被补回；本工具旧版把未知档位写成空数组时，依照保存快照中的未知标记允许新的官方表补全。官方参数表随应用版本维护，已同步 OpenAI Codex `6c0cee502d`（2026-11-17），包含 GPT-6.2 Astra/Sol；6.3 Astra 单独按 `cb44e038f3`（2026-12-15 核对）补入。缺少声明的 GPT 模型默认启用图片输入和 `code_mode_only`，非 GPT 模型不强加这些默认值；仅文字模型应明确返回 `["text"]`，其他工具模式应返回 `direct` 或 `code_mode`。未知 GPT 窗口不设置，推理等级不猜测。默认推理强度取有效默认值，否则取支持集合中的 `medium` 或首项；没有声明时不填。
+- 可选型号以当前 Key 的模型接口为准。可提供 `display_name`、`input_modalities`、`context_window`、`max_context_window`、`supported_reasoning_levels`、`default_reasoning_level` 和 `tool_mode`。已收录的 GPT 按精确型号固定官方窗口、推理档位、默认等级、多代理参数及速度，服务的稀疏或冲突声明不会使这些能力缺失。
+- 未收录的型号仍可选择，按接口、同服务已有目录和保存设置补全已知能力，不附加官方加速档位。未知 GPT 不设置窗口。GPT 默认启用图片输入，可手动关闭；未指定工具模式时使用 `code_mode_only`。非 GPT 不强加这些默认值。
 
 ```json
 {
@@ -24,11 +25,13 @@
 
 模型目录 `truncation_policy.limit` 与 TOML 根字段 `tool_output_token_limit` 使用两个独立高级选项，均不代表模型上下文窗口。目录留空时采用官方默认的一万 tokens；根选项新用户默认 20000，已有明确设置继续保留，留空时移除该根覆盖项。官方模型参数与维护规则见 [official-model-parameters.md](official-model-parameters.md)。
 
-## 持续模式
+## 推理、加速与远程压缩
 
-模型目录和 Relay 设置使用 `persistent`；Codex 0.177.4 在 `POST /v1/responses` 中将其转换为 `reasoning.effort = "disabled"`。公司服务必须接受该值及对应语义，不能静默降为 `high` 或 `ultra`。本地持续执行无需官方账号，桌面入口另受客户端功能开关控制。
+以桌面内核 `0.180.0-alpha.5` 和 Relay 生成的公司配置进行本机回环验证：
 
-`gpt-6.3-astra` 缺失或空档位时从官方表补齐七档；非空档位列表保留原有内容，并固定补入一次 `persistent`。服务接口、已有目录和保存设置均不能隐藏该型号的持续模式选项，其他型号仍遵循接口声明。此规则只开放客户端选项，公司服务仍需支持 `disabled`。历史六档迁移条件见 [README](../README.md)。
+- 6.3 Astra 的 `ultra` 需要目录中的多代理参数，普通 Responses 请求中观测到 `reasoning.effort = "xhigh"`；持续模式在配置中是 `persistent`，在请求中是 `"disabled"`。服务需接受这些值，不能据此把用户选择判定为丢失。
+- Fast 请求带 `service_tier = "priority"`，Ultrafast 请求带 `"ultrafast"`。验收加速需分别检查请求值和上游实际返回档位，不能只看开关。
+- 选中任意已收录 GPT 时，`[model_providers.custom.capabilities]` 固定写入 `remote_compaction = "v2"`，对同一 Provider 全部模型生效。压缩走 `POST /v1/responses`，输入含 `compaction_trigger`；服务需返回 `compaction` 项，并允许后续会话继续使用该项。只选其他模型时沿用手动开关，关闭写入 `"unsupported"`。
 
 ## 原生生成和改图
 

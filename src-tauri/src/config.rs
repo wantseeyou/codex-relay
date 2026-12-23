@@ -18,6 +18,8 @@ pub const PROVIDER: &str = "custom";
 pub const LEGACY_PROVIDER: &str = "codex_relay_company";
 /// 新用户的根工具输出预算，模型目录截断仍独立设置。
 const DEFAULT_TOOL_OUTPUT_TOKEN_LIMIT: u32 = 20_000;
+/// 公司配置中每个会话默认允许的并发子代理数。
+const DEFAULT_MAX_THREADS: u32 = 3;
 const CONNECTION_FIELDS: &[&str] = &[
     "model_provider",
     "model",
@@ -27,6 +29,7 @@ const CONNECTION_FIELDS: &[&str] = &[
     "model_auto_compact_token_limit",
     "model_auto_compact_token_limit_scope",
     "model_reasoning_effort",
+    "service_tier",
     "tool_output_token_limit",
 ];
 const AGENT_FIELDS: &[&str] = &[
@@ -43,7 +46,7 @@ pub struct Advanced {
     pub subagent_model: Option<String>,
     /// 子代理推理等级，空值使用客户端默认值。
     pub subagent_reasoning: Option<String>,
-    /// 单会话子代理并发上限，空值使用客户端默认值。
+    /// 单会话子代理并发上限，未设置或清空时采用公司的默认并发数。
     pub max_threads: Option<u32>,
     /// 自动审批使用的模型，空值使用主模型；不改变审批权限。
     pub auto_review_model: Option<String>,
@@ -51,7 +54,9 @@ pub struct Advanced {
     pub model_truncation_token_limit: Option<u32>,
     /// config.toml 的独立工具输出预算，新用户默认两万；空值移除根覆盖项。
     pub tool_output_token_limit: Option<u32>,
-    /// 公司服务支持 Responses V2 压缩时才启用。
+    /// 主模型额外速度，留空使用标准速度，切回官方时恢复原值。
+    pub service_tier: Option<String>,
+    /// 非预设模型的手动压缩偏好；选中官方 GPT 时整个公司服务固定使用 V2。
     pub remote_compaction: bool,
     /// 公司模式继续识别已有官方登录；默认关闭，不修改登录文件。
     pub preserve_login: bool,
@@ -71,7 +76,7 @@ pub struct Settings {
     /// 主模型推理强度，空值沿用模型默认等级。
     #[serde(default)]
     pub default_reasoning: Option<String>,
-    /// 默认折叠的高级接入选项。
+    /// 公司配置独有的高级接入选项。
     #[serde(default)]
     pub advanced: Advanced,
 }
@@ -86,6 +91,7 @@ impl Default for Settings {
             default_model: String::new(),
             default_reasoning: None,
             advanced: Advanced {
+                max_threads: Some(DEFAULT_MAX_THREADS),
                 tool_output_token_limit: Some(DEFAULT_TOOL_OUTPUT_TOKEN_LIMIT),
                 ..Advanced::default()
             },
@@ -360,7 +366,7 @@ fn restore_agent_limit(doc: &mut DocumentMut, baseline: &DocumentMut) -> Result<
     Ok(())
 }
 
-// 校验保存字段并固定 GPT 官方窗口，应用公司配置时再要求有效 Key 和至少一个模型。
+// 校验保存字段并固定 GPT 官方能力，应用公司配置时再要求有效 Key 和至少一个模型。
 fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String> {
     settings.base_url = models::normalize_url(&settings.base_url)?;
     settings.api_key = settings.api_key.trim().to_string();
@@ -380,28 +386,35 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
             return Err("模型列表包含无效或重复标识".into());
         }
     }
-    models::apply_official_limits(&mut settings.models)?;
+    models::apply_official_capabilities(&mut settings.models)?;
+    // 旧版保存的 null、缺失字段和手动清空均使用同一默认值，不能覆盖已设的并发数。
+    settings
+        .advanced
+        .max_threads
+        .get_or_insert(DEFAULT_MAX_THREADS);
     if applying {
-        // 设置和新目录在同一应用事务中提交，清除复验期间的旧目录升级标记。
-        for model in &mut settings.models {
-            model.pending_reasoning_upgrade = false;
-        }
         if settings.api_key.is_empty() {
             return Err("请先填写 API Key".into());
         }
-        if !settings
+        let main = settings
             .models
             .iter()
-            .any(|model| model.selected && model.id == settings.default_model)
+            .find(|model| model.selected && model.id == settings.default_model)
+            .ok_or("请先获取模型，并选择一个展示模型作为默认模型")?;
+        if settings
+            .default_reasoning
+            .as_ref()
+            .is_some_and(|level| !main.reasoning_levels.contains(level))
         {
-            return Err("请先获取模型，并选择一个展示模型作为默认模型".into());
+            return Err("默认模型不支持该思考强度".into());
         }
-        if let Some(level) = &settings.default_reasoning {
-            if !settings.models.iter().any(|model| {
-                model.id == settings.default_model && model.reasoning_levels.contains(level)
-            }) {
-                return Err("默认模型不支持该思考强度".into());
-            }
+        if settings
+            .advanced
+            .service_tier
+            .as_ref()
+            .is_some_and(|tier| !main.service_tiers.contains(tier))
+        {
+            return Err("默认模型不支持该响应速度".into());
         }
         for id in [
             &settings.advanced.subagent_model,
@@ -425,7 +438,7 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
             return Err("工具输出上限必须大于 0，留空移除根覆盖项".into());
         }
         if settings.advanced.max_threads == Some(0) {
-            return Err("子代理并发上限必须大于 0，留空使用 Codex 默认值".into());
+            return Err("子代理并发上限必须大于 0，留空恢复默认值".into());
         }
         if let Some(level) = &settings.advanced.subagent_reasoning {
             let id = settings
@@ -611,6 +624,7 @@ impl Store {
             saved.settings.advanced.subagent_reasoning = None;
             saved.settings.advanced.auto_review_model = None;
             saved.settings.advanced.remote_compaction = false;
+            saved.settings.advanced.service_tier = None;
         }
         saved.settings.base_url = base_url.clone();
         let doc = parse(&read_optional(&self.config_path)?.unwrap_or_default())?;
@@ -656,11 +670,6 @@ impl Store {
             .iter()
             .map(|model| (model.id.as_str(), model))
             .collect();
-        let known = models::parse_models(include_bytes!("../assets/model-capabilities.json"))?;
-        let known: BTreeMap<_, _> = known
-            .iter()
-            .map(|model| (model.id.as_str(), model))
-            .collect();
         let current_model = doc.get("model").and_then(Item::as_str);
         let first_setup = saved.settings.models.is_empty();
         for model in &mut models {
@@ -672,41 +681,9 @@ impl Store {
                     && same_service
                     && (existing.contains_key(model.id.as_str())
                         || current_model == Some(model.id.as_str())));
-            // 旧版未记录来源：只升级旧兜底格式，当前接口和手工目录保留；持续模式在后续型号补全时固定追加。
-            // 复验先保存设置、应用才替换目录；用待应用标记避免再次打开时被旧目录降级。
-            let upgrade_legacy_reasoning = !model.reasoning_levels_known
-                && previous.get(model.id.as_str()).is_some_and(|old| {
-                    let catalog = existing.get(model.id.as_str());
-                    (!old.official_metadata
-                        && models::has_legacy_astra_reasoning(old)
-                        && catalog
-                            .is_none_or(|catalog| models::has_legacy_astra_reasoning(catalog)))
-                        || (old.pending_reasoning_upgrade
-                            && catalog
-                                .is_some_and(|catalog| models::has_legacy_astra_reasoning(catalog)))
-                });
-            if upgrade_legacy_reasoning {
-                if let Some(official) = known.get(model.id.as_str()) {
-                    model.reasoning_levels = official.reasoning_levels.clone();
-                    model.reasoning_levels_known = true;
-                    model.pending_reasoning_upgrade = true;
-                    if model.default_reasoning_level.is_none() {
-                        model.default_reasoning_level = official.default_reasoning_level.clone();
-                    }
-                }
-            }
-            // 当前目录优先于保存快照；先保留接口声明，空档位再交给型号兼容规则处理。
+            // 先合并同一服务的展示名、工具等属性，随后统一固定官方 GPT 能力。
             if let Some(old) = existing.get(model.id.as_str()) {
-                let mut old = (*old).clone();
-                // 旧目录会把未知档位写成空数组；用保存快照区分未知和明确不支持，允许官方表升级补全。
-                if old.reasoning_levels.is_empty()
-                    && previous.get(model.id.as_str()).is_some_and(|saved| {
-                        !saved.reasoning_levels_known && saved.reasoning_levels.is_empty()
-                    })
-                {
-                    old.reasoning_levels_known = false;
-                }
-                models::inherit_metadata(model, &old);
+                models::inherit_metadata(model, old);
             }
             if let Some(old) = previous.get(model.id.as_str()) {
                 models::inherit_metadata(model, old);
@@ -715,7 +692,29 @@ impl Store {
             model.image_input_override = previous
                 .get(model.id.as_str())
                 .and_then(|old| old.image_input_override);
-            models::complete_metadata(model, known.get(model.id.as_str()).copied());
+        }
+        // 首次接管或从旧版未设置状态升级时，按 Codex 优先级保留同一公司服务的手动上限。
+        if current(&doc) == "company"
+            && same_service
+            && (first_setup || saved.settings.advanced.max_threads.is_none())
+        {
+            let key = "max_concurrent_threads_per_session";
+            let agents = doc.get("agents");
+            if let Some(item) = doc
+                .get("features")
+                .and_then(|features| features.get("multi_agent_v2"))
+                .and_then(|v2| v2.get(key))
+                .or_else(|| {
+                    agents.and_then(|table| table.get(key).or_else(|| table.get("max_threads")))
+                })
+            {
+                let limit = item
+                    .as_integer()
+                    .and_then(|limit| u32::try_from(limit).ok())
+                    .filter(|limit| *limit > 0)
+                    .ok_or("现有子代理并发上限必须是大于 0 的整数")?;
+                saved.settings.advanced.max_threads = Some(limit);
+            }
         }
         // 接管旧版尚未管理的手工预算，避免第一次使用新选项就覆盖用户已有值。
         if current(&doc) == "company"
@@ -737,29 +736,44 @@ impl Store {
                 .and_then(Item::as_str)
                 .map(str::to_string);
         }
-        if !models
+        saved.settings.api_key = api_key;
+        saved.settings.models = models;
+        saved.settings = validated(saved.settings, false)?;
+        // 先按官方档位校准再检查历史选择，避免接口只返回部分等级时误删 Ultra 等选择。
+        let settings = &mut saved.settings;
+        let main = settings
+            .models
             .iter()
-            .any(|model| model.selected && model.id == saved.settings.default_model)
-        {
-            saved.settings.default_model = models
+            .find(|model| model.selected && model.id == settings.default_model);
+        if main.is_none() {
+            settings.default_model = settings
+                .models
                 .iter()
                 .find(|model| model.selected)
                 .map(|model| model.id.clone())
                 .unwrap_or_default();
+            // 原默认模型下线时不自动把加速请求转给替补型号。
+            settings.advanced.service_tier = None;
         }
-        if !models.iter().any(|model| {
-            model.id == saved.settings.default_model
-                && saved
-                    .settings
-                    .default_reasoning
-                    .as_ref()
-                    .is_some_and(|level| model.reasoning_levels.contains(level))
-        }) {
-            saved.settings.default_reasoning = None;
+        let main = settings
+            .models
+            .iter()
+            .find(|model| model.id == settings.default_model);
+        if settings
+            .default_reasoning
+            .as_ref()
+            .is_some_and(|level| !main.is_some_and(|model| model.reasoning_levels.contains(level)))
+        {
+            settings.default_reasoning = None;
         }
-        saved.settings.api_key = api_key;
-        saved.settings.models = models;
-        saved.settings = validated(saved.settings, false)?;
+        if settings
+            .advanced
+            .service_tier
+            .as_ref()
+            .is_some_and(|tier| !main.is_some_and(|model| model.service_tiers.contains(tier)))
+        {
+            settings.advanced.service_tier = None;
+        }
         if sessions::has_pending(&self.data_dir)? {
             let recovery =
                 "检测到未完成的会话迁移。本次验证暂不写入设置，点击“处理会话”后先恢复上次操作。";
@@ -809,6 +823,7 @@ impl Store {
                 "model_auto_compact_token_limit",
                 "model_auto_compact_token_limit_scope",
                 "model_reasoning_effort",
+                "service_tier",
                 "tool_output_token_limit",
                 "profile",
             ] {
@@ -864,6 +879,9 @@ impl Store {
             if let Some(level) = &saved.settings.default_reasoning {
                 doc["model_reasoning_effort"] = value(level);
             }
+            if let Some(tier) = &saved.settings.advanced.service_tier {
+                doc["service_tier"] = value(tier);
+            }
             if let Some(limit) = saved.settings.advanced.tool_output_token_limit {
                 doc["tool_output_token_limit"] = value(i64::from(limit));
             }
@@ -909,9 +927,13 @@ impl Store {
                 .or_insert(Item::Table(Table::new()))
                 .as_table_like_mut()
                 .ok_or("专属 Provider 能力不是配置表，已停止修改")?;
+            // 压缩协议属于 Provider 而非单个模型，不覆盖用户对其他模型保存的手动偏好。
+            let fixed_v2 = saved.settings.models.iter().any(|model| {
+                model.selected && model.official_metadata && model.id.starts_with("gpt-")
+            });
             capabilities.insert(
                 "remote_compaction",
-                value(if saved.settings.advanced.remote_compaction {
+                value(if fixed_v2 || saved.settings.advanced.remote_compaction {
                     "v2"
                 } else {
                     "unsupported"

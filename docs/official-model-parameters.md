@@ -38,10 +38,14 @@
 
 GPT-6.2 Astra/Sol 的官网 API 模型页列出 1050000 上下文、128000 最大输出；这两项不是工具输出截断预算。此配置器生成 Codex 模型目录，因此使用官方 Codex `context_window` / `max_context_window`，不把 API 总上下文或最大输出值填进截断字段。来源：[Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)、[Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)。
 
+## 思考强度和速度按型号固定
+
+随包表的推理等级、默认等级和多代理参数按 [Codex rust-v0.180.0-alpha.5 的模型目录](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5/codex-rs/models-manager/models.json) 核对。表只提供能力，不构造模型列表。服务响应中的 ID 必须精确匹配，`gpt-6.3-astra-preview` 不继承 `gpt-6.3-astra` 的档位。用户显式选择的有效推理等级优先于目录默认等级。
+
+- 上表的 GPT 均支持 `low / medium / high / xhigh`。除 5.5 外再加 `max`，除 5.5 和两个 Luna 外再加 `ultra`。只有 6.3 Astra 再加 `persistent`，共七档，默认 `low`。
+- 两个 Daybreak 不声明额外速度；其他型号支持 Fast。另按 [OpenAI 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed) 为 `gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.1-sol`、`gpt-6-astra` 提供 Ultrafast。模型支持不等于当前服务或账号一定能加速。
+- 生成的目录同时声明 `service_tiers` 和兼容字段 `additional_speed_tiers`。只有用户选定额外速度才写入 TOML 根字段 `service_tier`，不自动开启加速。
+
 ## 维护
 
-后续新增模型时手动从官方目录提取能力字段，更新 `src-tauri/assets/model-capabilities.json` 及其提交来源，再执行配置回归测试。上游仅决定当前 Key 可以选择哪些模型；未收录 GPT 不继承其他型号的窗口。
-
-推理档位、默认档位、多代理版本、工具模式和图片输入也保存在官方表中。GPT-6.2 Astra/Sol 均支持 `low`、`medium`、`high`、`xhigh`、`max`、`ultra`，默认 `low`；上游明确声明的其他能力仍优先。
-
-GPT-6.3 Astra 支持 `low / medium / high / xhigh / max / ultra / persistent`，默认 `low`，多代理版本 `v2`、子代理等级 `xhigh`、工具模式 `code_mode_only`。持续模式是客户端选项；Codex 0.177.4 发给 Responses API 的实际等级为 `disabled`。6.3 Astra 的空列表沿用历史补全规则；非空列表保留原有档位和默认值，并固定补入一次 `persistent`，不受接口、当前目录或保存标记限制。此规则仅匹配 `gpt-6.3-astra`，其他型号及其明确空列表保持原规则。
+更新官方模型能力时，同步修改 `src-tauri/assets/model-capabilities.json` 的对应条目、来源和型号矩阵测试。服务返回新 ID 时可直接展示，不需要先加入此表。表随 Relay 发布，不在启动时联网下载或覆盖用户选择。
