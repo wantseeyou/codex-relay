@@ -3,6 +3,29 @@ use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 use tauri::ipc::Channel;
 
+#[test]
+// 启动尚未完成时不补建窗口；重复唤回后仍是原来的主窗口和已验证的会话。
+fn repeat_launch_preserves_main_window_and_session() {
+    use tauri::Manager;
+    let app = tauri::test::mock_builder()
+        .manage(crate::Session::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    crate::reveal_main(app.handle()).unwrap();
+    assert!(app.webview_windows().is_empty());
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let session = app.state::<crate::Session>();
+    *session.settings.blocking_lock() = Some(config::Settings::default());
+    window.minimize().unwrap();
+    crate::reveal_main(app.handle()).unwrap();
+    crate::reveal_main(app.handle()).unwrap();
+    assert_eq!(app.webview_windows().len(), 1);
+    assert_eq!(app.get_webview_window("main").unwrap(), window);
+    assert!(session.settings.blocking_lock().is_some());
+}
+
 /// 为配置回归检查提供独立目录，避免接触用户的 Codex 配置或会话。
 struct Fixture {
     /// 随测试结束自动删除的文件目录。
@@ -884,10 +907,18 @@ fn service_http_verification_uses_selected_target_and_preserves_failed_settings(
     use std::net::TcpListener;
     use std::time::Duration;
 
-    for (status, body, succeeds) in [
-        (200, r#"{"data":[{"id":"test-model"}]}"#, true),
-        (401, r#"{"error":"unauthorized"}"#, false),
-        (200, "not json", false),
+    for (status, body, expected_error) in [
+        (200, r#"{"data":[{"id":"test-model"}]}"#, None),
+        (
+            401,
+            r#"{"error":"unauthorized"}"#,
+            Some("Key 验证失败（HTTP 401）"),
+        ),
+        (403, "forbidden", Some("Key 验证失败（HTTP 403）")),
+        (404, "not found", Some("模型接口返回 HTTP 404")),
+        (429, "slow down", Some("服务请求过多（HTTP 429）")),
+        (503, "maintenance", Some("服务暂时不可用（HTTP 503）")),
+        (200, "not json", Some("服务没有返回有效的模型 JSON")),
     ] {
         let fixture = Fixture::new("");
         let old = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -939,16 +970,36 @@ fn service_http_verification_uses_selected_target_and_preserves_failed_settings(
             old.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert_eq!(result.is_ok(), succeeds);
-        if succeeds {
+        if let Some(expected) = expected_error {
+            let message = result.err().expect("验证应当失败");
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("selected-test-key"));
+            assert_eq!(fs::read(saved_path).unwrap(), before);
+        } else {
+            assert!(result.is_ok());
             let saved = fixture.store.view().unwrap().settings;
             assert_eq!(saved.base_url, selected_url);
             assert_eq!(saved.api_key, "selected-test-key");
             assert_eq!(saved.models[0].id, "test-model");
-        } else {
-            assert_eq!(fs::read(saved_path).unwrap(), before);
         }
     }
+}
+
+#[test]
+// 明确区分端口拒绝与证书或密钥错误，不把请求头、地址路径拼入用户提示。
+fn service_refused_port_reports_connection_failure_without_secrets() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/private-path", listener.local_addr().unwrap());
+    drop(listener);
+    let message = tauri::async_runtime::block_on(models::fetch(url, "fixture-key".into()))
+        .err()
+        .expect("已关闭的本机端口应当拒绝连接");
+    assert!(message.contains("拒绝连接"), "{message}");
+    assert!(
+        !message.contains("证书")
+            && !message.contains("fixture-key")
+            && !message.contains("private-path")
+    );
 }
 
 #[test]

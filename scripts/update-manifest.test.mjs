@@ -20,6 +20,18 @@ test("完整双平台产物生成固定标签下载地址和签名", () => {
   assert.equal(result.platforms["darwin-aarch64"].url,
     "https://github.com/wantseeyou/codex-relay/releases/download/v1.0.7/Pty-Codex-Relay.app.tar.gz");
 });
+// 下载名使用连字符，旧版更新器必须能同时找到新名称的安装包和对应签名。
+test("改名后更新清单仍指向双平台各自的签名包", () => {
+  const input = fixture();
+  input.files = Object.fromEntries(Object.entries(input.files).map(([name, value]) =>
+    [name.replace("Pty-Codex-Relay", "Codex-Rrelay"), value]));
+  const { platforms } = createManifest(input);
+  assert.ok(platforms["darwin-aarch64"].url.endsWith("/Codex-Rrelay.app.tar.gz"));
+  assert.ok(platforms["windows-x86_64"].url.endsWith("/Codex-Rrelay_1.0.7_x64-setup.exe"));
+  assert.equal(platforms["darwin-aarch64"].signature, "YWJj");
+  assert.equal(platforms["windows-x86_64"].signature, "ZGVm");
+});
+
 for (const name of Object.keys(fixture().files)) {
   test("缺失产物或签名时拒绝发布：" + name, () => {
     const input = fixture(); delete input.files[name];

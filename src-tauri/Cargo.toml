@@ -1,6 +1,6 @@
 [package]
 name = "codex-relay"
-version = "1.0.14"
+version = "1.0.20"
 edition = "2021"
 description = "Codex 配置工具"
 
@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 toml_edit = { version = "0.22", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["time"] }
 tempfile = "3"
 dirs = "6"
 fs2 = "0.4"
@@ -20,12 +21,15 @@ rusqlite = { version = "0.38", features = ["bundled", "backup"] }
 sha2 = "0.10"
 zstd = "0.13"
 filetime = "0.2"
+walkdir = "2.5"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 base64 = "0.22.1"
 
 [dev-dependencies]
 tauri = { version = "2.11", features = ["test"] }
+tokio = { version = "1", features = ["test-util"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

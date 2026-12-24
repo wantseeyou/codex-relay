@@ -25,7 +25,7 @@ async function checkUpdate() {
   try {
     updateInfo = await invoke("check_update");
     updateMessage(updateInfo
-      ? "发现新版本 " + updateInfo.version + "，更新仅重启 Relay，不影响 Codex 会话。"
+      ? "发现新版本 " + updateInfo.version + "，更新仅重启本应用，不影响 Codex 会话。"
       : "已是最新版本");
     $("install-update").hidden = !updateInfo;
   } catch (error) {
@@ -40,6 +40,7 @@ async function checkUpdate() {
 async function installUpdate() {
   if (busy || checkingUpdate || !updateInfo) return;
   busy = true;
+  $("open-history").disabled = true;
   renderAccess();
   updateMessage("准备下载 " + updateInfo.version + "…");
   let receiving = true;
@@ -55,13 +56,14 @@ async function installUpdate() {
       } else if (progress.stage === "verifying") {
         updateMessage("正在校验更新签名…");
       } else if (progress.stage === "installing") {
-        updateMessage("正在安装，即将重启 Relay…");
+        updateMessage("正在安装，即将重启 Codex Rrelay…");
       }
     };
     await invoke("install_update", { onProgress: channel });
     // 成功后保持禁用，等待安装器或本机后端重启，避免再次触发安装。
   } catch (error) {
     busy = false;
+    $("open-history").disabled = false;
     renderAccess();
     updateMessage(typeof error === "string" ? error : error.message, "error");
   } finally {

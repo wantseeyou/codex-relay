@@ -86,7 +86,11 @@ jobs:
           files=( $ARTIFACT_PATHS )
           test "${#files[@]}" -gt 0
           mkdir -p release-assets
-          cp -- "${files[@]}" release-assets/
+          # 安装包使用带空格的新显示名，发布前统一文件和签名的下载名。
+          for file in "${files[@]}"; do
+            name="${file##*/}"
+            cp -- "$file" "release-assets/${name// /-}"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: codex-relay-${{ matrix.target }}
@@ -137,7 +141,7 @@ jobs:
           if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
             test "$(cat release-state.txt)" = "true" || { echo "已发布版本不可覆盖，请使用新版本号"; exit 1; }
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Pty-Codex-Relay $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Codex Rrelay $RELEASE_TAG" --notes-file RELEASE_NOTES.md
           fi
           gh release upload "$RELEASE_TAG" installers/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest

@@ -6,6 +6,7 @@ import vm from "node:vm";
 
 const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
 const script = await readFile(new URL("../ui/app.js", import.meta.url), "utf8");
+const historyScript = await readFile(new URL("../ui/history.js", import.meta.url), "utf8");
 const updaterScript = await readFile(new URL("../ui/updater.js", import.meta.url), "utf8");
 const services = [
   { name: "帕提亚", url: "http://192.168.6.97:8881/v1" },
@@ -41,10 +42,17 @@ class Element {
   prepend(...children) { this.children.unshift(...children); }
   // 记录预览弹层打开状态，验证提交参数后正常显示结果。
   showModal() { this.open = true; }
+  // 返回配置时同步触发阅读器的清理逻辑。
+  close() { this.open = false; this.listeners.close?.(); }
+  // 记录查找时实际定位到的高亮项。
+  scrollIntoView() { this.scrolled = true; }
   // 接受操作弹层的焦点管理，让应用按钮走完整的生产事件路径。
   focus() {}
   // 区分配置页内外控件，验证未授权配置不能操作。
-  contains(element) { return this.id === "home-screen" && homeIds.has(element.id); }
+  contains(element) {
+    return (this.id === "home-screen" && homeIds.has(element.id)) ||
+      (this.id === "history-dialog" && historyIds.has(element.id));
+  }
   // 触发真实事件并等待异步 IPC 与界面更新结束。
   async fire(name) {
     this.listeners[name]?.({ preventDefault() {} });
@@ -53,11 +61,14 @@ class Element {
 }
 const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>")[0]
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
+const historyIds = new Set([...html.split('id="history-dialog"')[1].split("</dialog>")[0]
+  .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
 // 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null }, current = "unconfigured", proxyError = null, saveError = null, account = "示例账号" } = {}) {
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null }, current = "unconfigured", proxyError = null, saveError = null, account = "示例账号", history, verifyGate, stateError } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
+  elements.get("app-version").textContent = html.match(/<small id="app-version">([^<]+)<\/small>/)[1];
   const calls = [];
   let releaseCheck, releaseInstall, updateChannel;
   const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
@@ -67,8 +78,8 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
   let proxy = { HTTP_PROXY: "http://127.0.0.1:7890", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "localhost,::1" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
-      querySelectorAll: () => [...elements.values()], createElement: () => new Element(),
-      createElementNS: () => new Element() },
+      querySelectorAll: () => [...elements.values()], createElement: (tag) => Object.assign(new Element(), { tagName: tag.toUpperCase() }),
+      createElementNS: () => new Element(), createTextNode: (text) => ({ textContent: text }) },
     Option: class extends Element {
       // 与浏览器选项一致保存名称和地址供生产脚本选择。
       constructor(text, value) { super(); this.textContent = text; this.value = value; }
@@ -90,7 +101,11 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
         if (installError) throw installError;
         return;
       }
-      if (command === "get_state") return structuredClone(view);
+      if (command === "get_state") {
+        if (stateError) throw stateError;
+        return structuredClone(view);
+      }
+      if (command === "list_history" || command === "read_history") return history(command, args);
       if (command === "read_proxy") {
         if (proxyError) throw proxyError;
         return structuredClone(proxy);
@@ -119,12 +134,14 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
         return { view: { ...structuredClone(view), current: args.profile }, message: "配置已应用" };
       }
       if (command === "verify_key") {
+        if (verifyGate) await verifyGate;
         if (failure) throw "Key 验证失败（HTTP 401）";
         return { settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
       }
     } } } },
   });
   vm.runInContext(script, context);
+  vm.runInContext(historyScript, context);
   vm.runInContext(updaterScript, context);
   await setImmediate();
   return { elements, calls, context, releaseCheck, releaseInstall, progress: (value) => updateChannel.onmessage(value) };
@@ -644,4 +661,349 @@ test("子代理并发显示后端默认 3，允许自定义和清空，非法值
   await limit.fire("input");
   await elements.get("preview").fire("click");
   assert.equal(calls.filter((call) => call.command === "preview_config").at(-1).args.advanced.maxThreads, null);
+});
+
+const localThreads = [
+  { id: "old", rolloutId: "saved", title: "历史记录", archived: true, cwd: "C:\\work\\older", updatedAt: "2026-12-01T00:00:00Z" },
+  { id: "latest", rolloutId: "new", title: "本机对话", archived: false, cwd: "/work/widget", updatedAt: "2026-12-24T00:00:00Z" },
+];
+
+// 用与 Tauri 相同的字段隔离会话列表、消息内容和异步结果。
+function localHistory(command, { rolloutId }) {
+  if (command === "list_history") return { threads: localThreads, warnings: [] };
+  return { messages: [{ role: "user", text: rolloutId + " <img> 关键词 关键词", timestamp: "2026-12-24T00:00:00Z" }] };
+}
+
+test("应用与窗口显示 Codex Rrelay，保留数据目录标识，两种入口均在服务与密钥后", async () => {
+  const config = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url)));
+  assert.equal(config.productName, "Codex Rrelay");
+  assert.equal(config.app.windows[0].title, config.productName);
+  assert.equal(config.identifier, "com.coolbin.codex-relay");
+  assert.ok(html.includes("<title>" + config.productName + "</title>"));
+  assert.match(html, /id="change-key"[^]*?服务与密钥\s*<\/button>\s*<button id="history-nav"/);
+  assert.match(html, /id="key-form"[^]*?id="open-history"[^]*?<\/form>/);
+});
+
+test("未登录也能读全部、筛选归档、查找正文，返回后保留输入且不能迁移", async () => {
+  const { elements: el, calls } = await start({ history: localHistory });
+  assert.equal(calls.some((c) => c.command === "list_history"), false);
+  el.get("api-key").value = "unsaved";
+  assert.equal(el.get("open-history").disabled, false);
+  await el.get("open-history").fire("click");
+  assert.equal(el.get("history-dialog").open, true);
+  assert.equal(el.get("history-count").textContent, "2");
+  assert.equal(el.get("thread-title").textContent, "本机对话");
+  assert.deepEqual(calls.slice(-2), [{ command: "list_history", args: {} },
+    { command: "read_history", args: { rolloutId: "new" } }]);
+  const body = el.get("messages").children[0].children[1];
+  assert.equal(body.textContent, "new <img> 关键词 关键词");
+  el.get("message-search").value = "关键词";
+  await el.get("message-search").fire("input");
+  assert.equal(el.get("match-count").textContent, "1/2");
+  await el.get("match-prev").fire("click");
+  assert.equal(el.get("match-count").textContent, "2/2");
+  assert.equal(body.children[3].scrolled, true);
+  await el.get("filter-archived").fire("click");
+  assert.equal(el.get("history-count").textContent, "1");
+  assert.equal(el.get("thread-title").textContent, "历史记录");
+  assert.equal(el.get("message-search").value, "");
+  el.get("thread-search").value = "WIDGET";
+  await el.get("thread-search").fire("input");
+  assert.equal(el.get("thread-list").children.length, 0);
+  await el.get("filter-all").fire("click");
+  assert.equal(el.get("thread-title").textContent, "本机对话");
+  await el.get("history-back").fire("click");
+  assert.equal(el.get("history-dialog").open, false);
+  assert.equal(el.get("messages").children.length, 0);
+  assert.equal(el.get("api-key").value, "unsaved");
+  assert.equal(el.get("sessions").disabled, true);
+  assert.equal(el.get("apply").disabled, true);
+  assert.equal(calls.some((c) => ["verify_key", "migrate_sessions", "read_account", "apply_config"].includes(c.command)), false);
+});
+
+test("配置加载出错或 Key 失效时也可阅读，索引失败可以刷新重试", async () => {
+  const locked = await start({ apiKey: "bad", failure: true, history: localHistory });
+  assert.equal(locked.elements.get("open-history").disabled, false);
+  await locked.elements.get("open-history").fire("click");
+  assert.equal(locked.elements.get("messages").children.length, 1);
+  let attempt = 0;
+  const { elements: el } = await start({ stateError: "服务清单损坏", history: () => {
+    if (attempt++ === 0) throw "暂不可读";
+    return { threads: [], warnings: [] };
+  } });
+  assert.equal(el.get("open-history").disabled, false);
+  await el.get("open-history").fire("click");
+  assert.equal(el.get("thread-status").textContent, "暂不可读");
+  assert.equal(el.get("history-refresh").disabled, false);
+  await el.get("history-refresh").fire("click");
+  assert.match(el.get("thread-status").textContent, /未找到/);
+  assert.equal(el.get("feedback").textContent, "服务清单损坏");
+});
+
+test("启动复验不阻塞阅读或强制跳走，侧栏返回后仍在原配置页", async () => {
+  let release;
+  const verifyGate = new Promise((resolve) => { release = resolve; });
+  const { elements: el } = await start({ apiKey: "saved", verifyGate, history: localHistory });
+  assert.equal(el.get("verify").disabled, true);
+  assert.equal(el.get("open-history").disabled, false);
+  await el.get("open-history").fire("click");
+  release();
+  await setImmediate();
+  assert.equal(el.get("history-dialog").open, true);
+  assert.equal(el.get("message-search").disabled, false);
+  await el.get("history-back").fire("click");
+  assert.equal(el.get("sidebar").hidden, false);
+  await el.get("advanced-nav").fire("click");
+  await el.get("history-nav").fire("click");
+  await el.get("history-back").fire("click");
+  assert.equal(el.get("advanced-heading").hidden, false);
+  assert.equal(el.get("sessions").disabled, false);
+});
+
+test("快速切换、刷新或关闭后，旧的读取结果不能覆盖当前内容", async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const { elements: el } = await start({ history: (command, args) =>
+    args.rolloutId === "new" ? pending : localHistory(command, args) });
+  await el.get("open-history").fire("click");
+  await el.get("thread-list").children[1].fire("click");
+  release(localHistory("read_history", { rolloutId: "late" }));
+  await setImmediate();
+  assert.equal(el.get("thread-title").textContent, "历史记录");
+  assert.match(el.get("messages").children[0].children[1].textContent, /^saved/);
+  await el.get("history-refresh").fire("click");
+  assert.equal(el.get("thread-title").textContent, "历史记录");
+  await el.get("history-back").fire("click");
+  assert.equal(el.get("thread-list").children.length, 0);
+});
+
+test("会话读取失败可重试；空对话、部分损坏和关闭后的回包有独立状态", async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  let reads = 0;
+  const { elements: el } = await start({ history: (command, args) => {
+    if (command === "list_history") return { threads: localThreads, warnings: ["索引不可用"] };
+    reads++;
+    if (reads === 1) throw "文件已移动";
+    if (reads === 2) return { messages: [], incomplete: true };
+    return pending;
+  } });
+  await el.get("open-history").fire("click");
+  assert.equal(el.get("history-warning").textContent, "索引不可用");
+  assert.equal(el.get("thread-status").textContent, "文件已移动");
+  await el.get("thread-list").children[0].fire("click");
+  assert.equal(el.get("thread-warning").hidden, false);
+  assert.match(el.get("thread-status").textContent, /没有可显示/);
+  await el.get("thread-list").children[1].fire("click");
+  await el.get("history-back").fire("click");
+  release(localHistory("read_history", { rolloutId: "late" }));
+  await setImmediate();
+  assert.equal(el.get("messages").children.length, 0);
+  assert.equal(el.get("thread-title").textContent, "");
+});
+
+// 用同一份 IPC 结果覆盖进展、失败命令、长输出、文件改动和多轮对话。
+function timelineHistory(command) {
+  if (command === "list_history") return { threads: localThreads, warnings: [] };
+  return {
+    model: "sample", tokens: 16981, startedAt: "2026-12-24T01:02:00Z", endedAt: "2026-12-24T01:03:06Z",
+    messages: [
+      { role: "user", text: "检查代码", timestamp: "2026-12-24T01:02:00Z" },
+      { role: "assistant", text: "定位中", progress: true },
+      { role: "assistant", text: "已修复", timestamp: "2026-12-24T01:02:14Z" },
+      { role: "user", text: "确认结果" },
+      { role: "assistant", text: "测试通过" },
+    ],
+    steps: [
+      { kind: "reasoning", after: 1 },
+      { kind: "command", after: 1, title: "npm test", status: "failed", exitCode: 2, durationMs: 31,
+        input: "<script>sample</script>", output: "log\n".repeat(24) + "最后一行 .*" },
+      { kind: "change", after: 2, title: "demo.js", patch: "-old\n+new", files: ["demo.js"], status: "ok" },
+      { kind: "tool", after: 4, title: "query", input: "参数内容", output: "通过", status: "ok" },
+    ],
+  };
+}
+
+// 测试只按可见元素的类别定位，不依赖执行过程内部的标签层数。
+function descendants(root, name) {
+  return (root.children || []).flatMap((child) =>
+    [...(child.className === name ? [child] : []), ...descendants(child, name)]);
+}
+
+// 拼接模拟 DOM 的可见文字，验证每次切换后实际展示的内容。
+function content(element) {
+  return element.children?.length ? element.children.map(content).join(" ") : element.textContent;
+}
+
+test("全部视图交织步骤和回复，失败命令可展开，目录分别定位提问和最终答复", async () => {
+  const { elements: el } = await start({ history: timelineHistory });
+  await el.get("open-history").fire("click");
+  const messages = el.get("messages");
+  assert.match(content(el.get("message-count")), /1m 6s.*2 次提问.*3 次工具调用.*sample.*16.98K Tokens/);
+  assert.match(content(messages), /检查代码.*执行过程.*2 步.*1 条命令.*1 个文件.*1 个失败.*思考内容不可见.*npm test.*exit 2.*31ms/s);
+  assert.match(content(messages), /定位中.*demo.js.*已修复.*确认结果.*query.*测试通过/s);
+  assert.equal(descendants(messages, "operation").length, 3);
+  const failed = descendants(messages, "operation")[0];
+  await descendants(messages, "failure")[0].fire("click");
+  assert.equal(failed.open && failed.scrolled, true);
+  const section = descendants(messages, "log")[1];
+  assert.doesNotMatch(content(section), /最后一行/);
+  await section.children.at(-1).fire("click");
+  assert.match(content(section), /最后一行/);
+  const entries = el.get("outline-list").children;
+  assert.equal(entries.length, 2);
+  await entries[1].children[0].fire("click");
+  assert.equal(messages.children[2].scrolled, true);
+  await entries[0].children[1].fire("click");
+  assert.equal(messages.children[1].children.at(-1).scrolled, true);
+  await el.get("thread-toggle").fire("click");
+  assert.equal(el.get("thread-sidebar").hidden, true);
+  await el.get("outline-toggle").fire("click");
+  assert.equal(el.get("thread-outline").hidden, true);
+  await el.get("history-back").fire("click");
+  assert.equal(el.get("thread-sidebar").hidden, false);
+  assert.equal(el.get("outline-list").children.length, 0);
+});
+
+test("查找跨过折叠与预览限制，三种视图切换不重读、不改会话", async () => {
+  const { elements: el, calls } = await start({ history: timelineHistory });
+  await el.get("open-history").fire("click");
+  const messages = el.get("messages");
+  const run = descendants(messages, "process")[0];
+  const step = descendants(run, "operation")[0];
+  run.open = false;
+  const search = el.get("message-search");
+  await el.get("search-toggle").fire("click");
+  search.value = "最后一行 .*";
+  await search.fire("input");
+  assert.equal(el.get("match-count").textContent, "1/1");
+  assert.equal(run.open && step.open, true);
+  assert.equal(descendants(step, "current-match")[0].scrolled, true);
+  await el.get("view-chat").fire("click");
+  assert.equal(el.get("match-count").textContent, "无匹配");
+  assert.equal(descendants(messages, "operation").length, 0);
+  assert.match(content(messages), /检查代码.*定位中.*已修复.*确认结果.*测试通过/s);
+  await el.get("search-toggle").fire("click");
+  await el.get("view-changes").fire("click");
+  assert.equal(el.get("outline-count").textContent, "1");
+  assert.match(content(messages), /demo.js.*-old.*\+new/s);
+  assert.doesNotMatch(content(messages), /npm test|确认结果|已修复/);
+  assert.equal(descendants(messages, "operation")[0].open, true);
+  await el.get("view-all").fire("click");
+  assert.equal(calls.filter((c) => c.command === "read_history").length, 1);
+  assert.equal(descendants(messages, "operation").length, 3);
+});
+
+test("只有工具事件时仍可浏览，空视图保留切回全部的入口", async () => {
+  const { elements: el } = await start({ history: (command) =>
+    command === "list_history" ? timelineHistory(command) :
+      { messages: [], steps: [{ kind: "tool", after: 0, title: "无前置消息", output: "已返回" }] } });
+  await el.get("open-history").fire("click");
+  assert.match(content(el.get("messages")), /无前置消息.*已返回/s);
+  await el.get("view-changes").fire("click");
+  assert.match(el.get("thread-status").textContent, /没有文件改动/);
+  await el.get("view-chat").fire("click");
+  assert.match(el.get("thread-status").textContent, /没有可显示的对话/);
+  await el.get("view-all").fire("click");
+  assert.equal(el.get("thread-body").hidden, false);
+});
+
+test("AGENTS.md 按原位置显示并可查找，不占提问、目录和工具次数", async () => {
+  const { elements: el } = await start({ history: (command) => {
+    const data = timelineHistory(command);
+    if (command === "list_history") return data;
+    data.steps.unshift({ kind: "instructions", title: "AGENTS.md", after: 0,
+      input: "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n只读历史 <script>示例</script>\n</INSTRUCTIONS>" });
+    data.steps.splice(4, 0, { kind: "instructions", title: "AGENTS.md", after: 3, input: "规则更新" });
+    return data;
+  } });
+  await el.get("open-history").fire("click");
+  const messages = el.get("messages");
+  const rules = descendants(messages, "instructions");
+  assert.equal(rules.length, 2);
+  assert.equal(messages.children[0], rules[0]);
+  assert.match(content(messages), /AGENTS.md.*只读历史.*检查代码.*已修复.*规则更新.*确认结果/s);
+  assert.equal(el.get("outline-count").textContent, "2");
+  assert.match(content(el.get("message-count")), /2 次提问.*3 次工具调用/);
+  assert.equal(rules[0].children[1].children.length, 0);
+  await el.get("search-toggle").fire("click");
+  el.get("message-search").value = "只读历史";
+  await el.get("message-search").fire("input");
+  assert.equal(el.get("match-count").textContent, "1/1");
+  assert.equal(rules[0].open, true);
+  await el.get("view-chat").fire("click");
+  assert.equal(el.get("match-count").textContent, "无匹配");
+  assert.doesNotMatch(content(messages), /只读历史|规则更新/);
+  await el.get("view-changes").fire("click");
+  assert.equal(descendants(messages, "instructions").length, 0);
+});
+
+test("仅存 AGENTS.md 快照时仍能打开正文，不生成虚假的对话目录", async () => {
+  const { elements: el } = await start({ history: (command) => command === "list_history" ?
+    timelineHistory(command) : { messages: [], steps: [
+      { kind: "instructions", title: "AGENTS.md · 状态快照", input: "历史规则", after: 0 },
+    ] } });
+  await el.get("open-history").fire("click");
+  assert.equal(el.get("thread-body").hidden, false);
+  assert.equal(el.get("outline-count").textContent, "0");
+  assert.match(content(el.get("messages")), /状态快照.*历史规则/);
+  assert.match(content(el.get("message-count")), /0 次提问.*0 次工具调用/);
+});
+
+// 用实际统计栏验证进位和舍入，悬停及辅助技术始终能取得原始累计值。
+test("会话用量按十进制显示 K / M / B，保留两位以内小数与精确提示", async () => {
+  let tokens;
+  const { elements: el } = await start({ history: (command, args) => {
+    const data = localHistory(command, args);
+    if (command === "read_history") data.tokens = tokens;
+    return data;
+  } });
+  await el.get("open-history").fire("click");
+  assert.equal(el.get("history-version").textContent, "v" + el.get("app-version").textContent);
+  assert.doesNotMatch(content(el.get("message-count")), /Tokens/);
+  for (const [value, label] of [
+    [0, "0"], [999, "999"], [1000, "1K"], [1200, "1.2K"], [16981, "16.98K"],
+    [999_999, "1M"], [1_000_000, "1M"], [32_066_580, "32.07M"], [41_756_183, "41.76M"],
+    [1_000_000_000, "1B"], [1_500_000_000, "1.5B"], [4_125_000_000, "4.13B"],
+  ]) {
+    tokens = value;
+    await el.get("thread-list").children[0].fire("click");
+    const count = el.get("message-count").children.at(-1);
+    assert.equal(count.textContent, label + " Tokens");
+    assert.equal(count.title, value.toLocaleString("en-US") + " Tokens");
+    assert.equal(count["aria-label"], count.title);
+  }
+});
+
+test("全部视图按顺序折叠系统、开发者和环境信息，中途指令不拆散执行过程", async () => {
+  const { elements: el } = await start({ history: (command) => {
+    const data = timelineHistory(command);
+    if (command === "list_history") return data;
+    data.steps.unshift(
+      { kind: "instructions", title: "系统提示词", source: "system", input: "演示系统消息", after: 0 },
+      { kind: "instructions", title: "环境信息", source: "user", input: "<environment_context>示例</environment_context>", after: 0 },
+    );
+    data.steps.splice(4, 0, { kind: "instructions", title: "开发者指令", source: "developer",
+      input: "<script>中途更新</script>", after: 1 });
+    return data;
+  } });
+  await el.get("open-history").fire("click");
+  const messages = el.get("messages");
+  const rows = descendants(messages, "instructions");
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => row.tagName === "DETAILS" && !row.open));
+  assert.match(content(messages), /演示系统消息.*环境信息.*检查代码.*npm test.*开发者指令.*定位中.*demo.js/s);
+  assert.equal(descendants(messages, "process").length, 2);
+  assert.equal(el.get("outline-count").textContent, "2");
+  assert.match(content(el.get("message-count")), /2 次提问.*3 次工具调用/);
+  el.get("message-search").value = "中途更新";
+  await el.get("message-search").fire("input");
+  assert.equal(el.get("match-count").textContent, "1/1");
+  assert.equal(rows[2].open, true);
+  assert.equal(descendants(rows[2], "current-match")[0].scrolled, true);
+  for (const view of ["chat", "changes"]) {
+    await el.get("view-" + view).fire("click");
+    assert.equal(descendants(messages, "instructions").length, 0);
+    assert.equal(el.get("match-count").textContent, "无匹配");
+  }
 });

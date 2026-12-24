@@ -20,7 +20,7 @@ assert.equal(
   )?.[1],
   version,
 );
-assert.ok(read("ui/index.html").includes(`<small>${version}</small>`));
+assert.ok(read("ui/index.html").includes(`<small id="app-version">${version}</small>`));
 if (process.env.GITHUB_REF_TYPE === "tag") {
   assert.equal(process.env.GITHUB_REF_NAME, `v${version}`);
 }

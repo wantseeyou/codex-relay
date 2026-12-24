@@ -468,6 +468,21 @@ fn validated(mut settings: Settings, applying: bool) -> Result<Settings, String>
 }
 
 impl Store {
+    // 浏览与迁移遵循同一数据库目录优先级，避免自定义目录下的会话丢失标题。
+    pub(crate) fn sqlite_home(&self) -> Result<PathBuf, String> {
+        let doc = parse(&read_optional(&self.config_path)?.unwrap_or_default())?;
+        Ok(doc
+            .get("sqlite_home")
+            .and_then(Item::as_str)
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("CODEX_SQLITE_HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| self.codex_home.clone()))
+    }
+
     // 判断本机登录文件能否代表当前账号，避免把钥匙串模式遗留的旧文件当成当前登录。
     pub(crate) fn file_login_profile(&self) -> Result<&'static str, String> {
         let original = read_optional(&self.config_path)?;
@@ -1159,17 +1174,7 @@ impl Store {
             progress.skip(3, "没有未完成的变更，无需恢复");
         }
         progress.step(4, "读取活动和归档历史，备份文件并校验索引");
-        let doc = parse(&read_optional(&self.config_path)?.unwrap_or_default())?;
-        let sqlite_home = doc
-            .get("sqlite_home")
-            .and_then(Item::as_str)
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("CODEX_SQLITE_HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| self.codex_home.clone());
+        let sqlite_home = self.sqlite_home()?;
         if !sqlite_home.is_absolute() {
             return Err("sqlite_home 必须使用绝对路径才能迁移会话，客户端保持关闭".into());
         }

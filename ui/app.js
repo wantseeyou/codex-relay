@@ -54,11 +54,13 @@ function renderAccess() {
   if ($("update-panel").parentElement !== updateHost) updateHost.append($("update-panel"));
   if ($("feedback").parentElement !== statusHost) statusHost.append($("feedback"));
   document.querySelectorAll("button,input,select").forEach((element) => {
+    // 本地阅读不等待启动复验，后台验证完成也不能改写会话页的可用状态。
+    if (element.id === "open-history" || $("history-dialog").contains(element)) return;
     element.disabled =
       busy || !ready || (!verified && $("home-screen").contains(element));
   });
   $("verified-service").hidden = !verified;
-  for (const id of ["models-nav", "advanced-nav", "change-key", "sessions", "restart"])
+  for (const id of ["models-nav", "advanced-nav", "change-key", "history-nav", "sessions", "restart"])
     $(id).disabled = busy || !verified;
   $("advanced-nav").disabled = busy || !verified || profile !== "company";
   $("remote-compaction").disabled = busy || !verified || fixedCompaction();

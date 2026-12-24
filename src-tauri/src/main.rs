@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
+mod history;
 mod models;
 mod official;
 mod operation;
@@ -234,12 +235,32 @@ async fn migrate_sessions(
     })?
 }
 
+// 重复启动只唤回当前窗口，不重建页面或重新验证，保留正在查看的会话和未应用的配置。
+fn reveal_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    // 同时双击时第一份窗口可能尚未创建，由正常启动流程负责显示。
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        app.show()?;
+        window.show()?;
+        window.unminimize()?;
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
 // 初始化用户目录并注册本机操作。
 fn main() {
     let result = tauri::Builder::default()
+        // 单实例必须最先注册，后启动的副本不初始化更新器，也不读取或写入用户设置。
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Err(error) = reveal_main(app) {
+                eprintln!("无法唤回 Codex Rrelay 主窗口：{error}");
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::UpdateState::default())
         .manage(Session::default())
+        .manage(history::History::default())
         .setup(|app| {
             let data_dir = std::env::var_os("CODEX_RELAY_DATA_DIR")
                 .map(PathBuf::from)
@@ -268,6 +289,8 @@ fn main() {
             get_state,
             lock_session,
             verify_key,
+            history::list_history,
+            history::read_history,
             official::read_account,
             official::export_auth,
             official::import_auth,
@@ -282,7 +305,7 @@ fn main() {
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        eprintln!("Pty-Codex-Relay 启动失败：{error}");
+        eprintln!("Codex Rrelay 启动失败：{error}");
         std::process::exit(1);
     }
 }

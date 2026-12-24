@@ -125,7 +125,7 @@ fn digest(path: &Path) -> Result<Option<String>, String> {
 }
 
 // 读取普通或压缩历史；字节位置始终按解压后的 JSONL 计算。
-fn reader(path: &Path) -> Result<BufReader<Box<dyn Read>>, String> {
+pub(crate) fn reader(path: &Path) -> Result<BufReader<Box<dyn Read>>, String> {
     let file = fs::File::open(path).map_err(|_| "无法读取会话文件")?;
     let input: Box<dyn Read> = if path.extension().is_some_and(|ext| ext == "zst") {
         Box::new(zstd::stream::read::Decoder::new(file).map_err(|_| "无法解压会话文件")?)

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+
+mod connection;
 
 /// 官方未收录模型且未设置覆盖值时，模型目录的默认截断预算。
 pub const DEFAULT_MODEL_TRUNCATION_TOKEN_LIMIT: u32 = 10_000;
@@ -90,29 +91,7 @@ pub async fn fetch(base_url: String, api_key: String) -> Result<Vec<Model>, Stri
     if api_key.trim().chars().any(char::is_control) {
         return Err("API Key 不能包含换行或控制字符".into());
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法创建网络客户端")?;
-    let response = client
-        .get(format!("{base_url}/models"))
-        .bearer_auth(api_key.trim())
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                "连接超时，请检查地址和网络"
-            } else {
-                "无法连接服务，请检查地址、证书和网络"
-            }
-        })?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Key 验证失败（HTTP {}），请检查 Key 和服务权限",
-            response.status().as_u16()
-        ));
-    }
+    let response = connection::request_models(&base_url, api_key.trim()).await?;
     const MAX_RESPONSE: usize = 8 * 1024 * 1024;
     if response
         .content_length()
