@@ -405,6 +405,44 @@ fn non_gpt_models_keep_their_declared_tool_capabilities() {
 }
 
 #[test]
+// 验证非默认及未收录的 GPT 也启用工具检索，切换主模型并重新应用后不丢失。
+fn gpt_tool_search_survives_model_switch_and_catalog_rotation() {
+    let fixture = Fixture::new("");
+    let rows = json!([
+        {"id":"gpt-6.3-astra"},
+        {"id":"gpt-future", "tool_mode":"direct", "supports_search_tool":false},
+        {"id":"gpt-image-2"},
+        {"id":"gpt-5-image"},
+        {"id":"deepseek-flash"}
+    ]);
+    let mut settings = fixture.verify(rows.clone());
+    settings.default_model = "gpt-6.3-astra".into();
+    for model in &mut settings.models {
+        model.selected = true;
+    }
+    fixture.apply("company", settings).unwrap();
+    let catalog = fixture.catalog();
+    let entries: std::collections::BTreeMap<_, _> = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["slug"].as_str().unwrap(), row))
+        .collect();
+    assert_eq!(entries["gpt-6.3-astra"]["supports_search_tool"], true);
+    assert_eq!(entries["gpt-future"]["supports_search_tool"], true);
+    assert_eq!(entries["gpt-future"]["tool_mode"], "direct");
+    assert!(!entries.contains_key("gpt-image-2"));
+    for id in ["gpt-5-image", "deepseek-flash"] {
+        assert!(entries[id].get("supports_search_tool").is_none(), "{id}");
+    }
+
+    let mut refreshed = fixture.verify(rows);
+    refreshed.default_model = "gpt-future".into();
+    fixture.apply("company", refreshed).unwrap();
+    assert_eq!(fixture.catalog(), catalog);
+}
+
+#[test]
 // 验证导入用户目录、轮换文件、再次复验和应用时保留六个模型的能力配置。
 fn imported_catalog_survives_refresh_and_repeated_apply() {
     let fixture = Fixture::new("");

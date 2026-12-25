@@ -50,6 +50,7 @@
 - 思考强度和响应速度独立。6.3 Astra 提供七档，含 Ultra 和持续模式。Fast 写入 `service_tier = "priority"`，Ultrafast 写入 `"ultrafast"`，标准速度不指定额外档位。实际提速取决于服务端。
 - **能选 Ultra 但没有闪电按钮？** 在公司配置下，只有公司 Key 时桌面端不会识别为 ChatGPT 登录。先在官方配置用自己的账号登录，确认该模型有[速度选择权限](https://learn.chatgpt.com/docs/agent-configuration/speed)，再回到“公司配置 → 高级选项”勾选“保留登录态”，应用后彻底退出并重开 Codex。若仍不显示，检查[本机和工作区的 Fast 开关](https://learn.chatgpt.com/docs/config-file/config-reference)及当前模型是否支持。更新客户端本身不会重新应用 Relay 的模型目录。
 - 勾选任意已收录 GPT 即固定启用 Responses V2 远程压缩。该能力作用于整个公司 Provider，包括同时勾选的其他模型，需上游支持。只选未收录模型时沿用手动压缩偏好。
+- 所有勾选的 `gpt-*` 对话模型（含未收录型号）都会写入 `supports_search_tool: true`，让 Codex 按需加载工具定义，减少上下文占用。生图模型和非 GPT 模型不写入此项。升级后点击“应用配置”更新目录。
 
 每个模型右侧可独立切换“图片输入”，应用后按选择写入模型目录的 `input_modalities`：勾选为 `text,image`，未勾选为 `text`。GPT 默认勾选（包括上游或旧目录仅声明文字的情况），非 GPT 沿用接口或已有目录能力，缺失时默认不勾选；可手动开启或取消。手动选择在点击“应用配置”后保存，同一服务重新打开或复验 Key 时保持，不跨服务继承。旧版本没有手动选择标记，升级后 GPT 按新默认值勾选。`code_mode_only` 仍只在 GPT 未声明工具模式时补全。勾选只声明客户端图片输入能力，实际识图和内置图片工具仍取决于模型、服务接口与 Codex 支持。
 

@@ -405,6 +405,10 @@ pub fn catalog(
         if let Some(mode) = &model.tool_mode {
             value["tool_mode"] = json!(mode);
         }
+        // 目录漏写此字段时，Codex 会重复发送完整的 MCP 工具定义，压缩后仍可能占满上下文。
+        if model.id.starts_with("gpt-") && !model.id.split('-').any(|part| part == "image") {
+            value["supports_search_tool"] = json!(true);
+        }
         if let Some(window) = model.context_window {
             value["context_window"] = json!(window);
         }
