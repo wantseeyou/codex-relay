@@ -39,7 +39,7 @@ const AGENT_FIELDS: &[&str] = &[
     "max_threads",
 ];
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Advanced {
     /// 子代理默认模型，空值跟随主模型。
@@ -56,10 +56,30 @@ pub struct Advanced {
     pub tool_output_token_limit: Option<u32>,
     /// 主模型额外速度，留空使用标准速度，切回官方时恢复原值。
     pub service_tier: Option<String>,
+    /// 公司服务是否支持 Responses WebSocket 传输，缺省开启。
+    pub supports_websockets: bool,
     /// 非预设模型的手动压缩偏好；选中官方 GPT 时整个公司服务固定使用 V2。
     pub remote_compaction: bool,
     /// 公司模式继续识别已有官方登录；默认关闭，不修改登录文件。
     pub preserve_login: bool,
+}
+
+impl Default for Advanced {
+    // 新用户和缺少字段的旧设置共用默认值，显式保存的关闭选择不被覆盖。
+    fn default() -> Self {
+        Self {
+            subagent_model: None,
+            subagent_reasoning: None,
+            max_threads: None,
+            auto_review_model: None,
+            model_truncation_token_limit: None,
+            tool_output_token_limit: None,
+            service_tier: None,
+            supports_websockets: true,
+            remote_compaction: false,
+            preserve_login: false,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -146,9 +166,11 @@ pub struct ApplyResult {
 
 #[derive(Serialize)]
 pub struct Verification {
-    /// 已通过接口验证并保存的设置。
+    /// 已通过接口验证的设置，恢复事务前可能仅保存在本次会话。
     pub settings: Settings,
-    /// 原模型目录导入失败时的非阻断提示。
+    /// 连接是否已落盘；有未完成的事务时不能自动重启丢弃本次验证结果。
+    pub persisted: bool,
+    /// 模型目录导入失败或等待恢复事务时的非阻断提示。
     pub warning: Option<String>,
 }
 
@@ -680,6 +702,7 @@ impl Store {
             saved.settings.advanced.subagent_model = None;
             saved.settings.advanced.subagent_reasoning = None;
             saved.settings.advanced.auto_review_model = None;
+            saved.settings.advanced.supports_websockets = Advanced::default().supports_websockets;
             saved.settings.advanced.remote_compaction = false;
             saved.settings.advanced.service_tier = None;
         }
@@ -831,7 +854,8 @@ impl Store {
         {
             settings.advanced.service_tier = None;
         }
-        if sessions::has_pending(&self.data_dir)? {
+        let pending_recovery = sessions::has_pending(&self.data_dir)?;
+        if pending_recovery {
             let recovery =
                 "检测到未完成的会话迁移。本次验证暂不写入设置，点击“处理会话”后先恢复上次操作。";
             warning = Some(
@@ -842,6 +866,7 @@ impl Store {
         }
         Ok(Verification {
             settings: saved.settings,
+            persisted: !pending_recovery,
             warning,
         })
     }
@@ -972,6 +997,11 @@ impl Store {
             }
             provider.insert("base_url", value(&saved.settings.base_url));
             provider.insert("wire_api", value("responses"));
+            // WS 只声明当前 Provider 的传输能力，仍使用原 HTTP(S) 地址和 Responses 协议。
+            provider.insert(
+                "supports_websockets",
+                value(saved.settings.advanced.supports_websockets),
+            );
             // Provider 独立 Key 优先于官方登录；此标记仅让客户端继续识别已有账号。
             // 不删除 auth.json，关闭时恢复原有公司模式，避免丢失用户登录凭据。
             provider.insert(

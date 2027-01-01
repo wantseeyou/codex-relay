@@ -64,12 +64,23 @@ const homeIds = new Set([...html.split('id="home-screen"')[1].split("</section>"
 const historyIds = new Set([...html.split('id="history-dialog"')[1].split("</dialog>")[0]
   .matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
 
-// 启动完整页面脚本，仅替换本机 IPC，返回控件和调用记录。
-async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null }, current = "unconfigured", proxyError = null, saveError = null, account = "示例账号", history, verifyGate, stateError } = {}) {
+// 启动完整页面脚本，隔离本机 IPC 和时钟，不连接发布服务。
+async function start({ baseUrl = services[0].url, apiKey = "", list = services, failure = false, persisted = true, update = null, updateError = null, installError = null, holdCheck = false, holdInstall = false, models = [], defaultReasoning = null, advanced = { maxThreads: null }, current = "unconfigured", proxyError = null, saveError = null, account = "示例账号", history, verifyGate, stateError } = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)]
     .map((match) => [match[1], new Element(match[1])]));
   elements.get("app-version").textContent = html.match(/<small id="app-version">([^<]+)<\/small>/)[1];
   const calls = [];
+  const events = new Element();
+  const timers = new Set();
+  // 只推进下一次更新任务，同时检查手动或联网触发没有遗留重复定时器。
+  async function tick(delay) {
+    assert.equal(timers.size, 1);
+    const [timer] = timers;
+    assert.equal(timer.ms, delay);
+    timers.delete(timer);
+    timer.callback();
+    await setImmediate();
+  }
   let releaseCheck, releaseInstall, updateChannel;
   const checkGate = new Promise((resolve) => { releaseCheck = resolve; });
   const installGate = new Promise((resolve) => { releaseInstall = resolve; });
@@ -78,25 +89,36 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
   let proxy = { HTTP_PROXY: "http://127.0.0.1:7890", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "localhost,::1" };
   const context = vm.createContext({
     document: { getElementById: (id) => elements.get(id),
+      querySelector: (selector) => selector === "dialog[open]" &&
+        [...elements.values()].find((el) => el.id.endsWith("-dialog") && el.open),
       querySelectorAll: () => [...elements.values()], createElement: (tag) => Object.assign(new Element(), { tagName: tag.toUpperCase() }),
       createElementNS: () => new Element(), createTextNode: (text) => ({ textContent: text }) },
     Option: class extends Element {
       // 与浏览器选项一致保存名称和地址供生产脚本选择。
       constructor(text, value) { super(); this.textContent = text; this.value = value; }
     },
-    window: { __TAURI__: { core: {
+    window: { addEventListener: events.addEventListener.bind(events),
+      // 同一回调的多次调度需要独立句柄，否则测试无法发现重复定时器。
+      setTimeout(callback, ms) {
+        const timer = { callback, ms };
+        timers.add(timer);
+        return timer;
+      },
+      // 仅撤销指定的任务，模拟真实窗口计时器。
+      clearTimeout(timer) { timers.delete(timer); },
+      __TAURI__: { core: {
       Channel: class {
         // 保留真实进度回调接口，让测试控制阶段和时序。
         onmessage = null;
       }, invoke: async (command, args) => {
       calls.push({ command, args: structuredClone(Object.fromEntries(Object.entries(args).filter(([key]) => key !== "onProgress"))) });
       if (command === "check_update") {
+        updateChannel = args.onProgress;
         if (holdCheck) await checkGate;
         if (updateError) throw updateError;
-        return structuredClone(update);
+        return structuredClone(typeof update === "function" ? update() : update);
       }
       if (command === "install_update") {
-        updateChannel = args.onProgress;
         if (holdInstall) await installGate;
         if (installError) throw installError;
         return;
@@ -127,8 +149,10 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
       if (command === "export_auth") return "已备份";
       if (command === "preview_config") return { configPath: "/isolated/config.toml", content: "", changed: true };
       if (command === "apply_config") {
-        for (const model of settings.models) model.selected = args.modelIds.includes(model.id);
+        if (args.profile === "company")
+          for (const model of settings.models) model.selected = args.modelIds.includes(model.id);
         settings.advanced = structuredClone(args.advanced);
+        settings.advanced.maxThreads ??= 3;
         settings.defaultReasoning = args.defaultReasoning;
         settings.defaultModel = args.defaultModel;
         return { view: { ...structuredClone(view), current: args.profile }, message: "配置已应用" };
@@ -136,15 +160,17 @@ async function start({ baseUrl = services[0].url, apiKey = "", list = services, 
       if (command === "verify_key") {
         if (verifyGate) await verifyGate;
         if (failure) throw "Key 验证失败（HTTP 401）";
-        return { settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
+        return { persisted, settings: { ...structuredClone(settings), baseUrl: args.baseUrl, apiKey: args.apiKey } };
       }
+      if (command === "migrate_sessions") return "已处理会话";
     } } } },
   });
   vm.runInContext(script, context);
   vm.runInContext(historyScript, context);
   vm.runInContext(updaterScript, context);
   await setImmediate();
-  return { elements, calls, context, releaseCheck, releaseInstall, progress: (value) => updateChannel.onmessage(value) };
+  return { elements, calls, context, events, tick, releaseCheck, releaseInstall,
+    progress: (value) => updateChannel.onmessage(value) };
 }
 
 test("首次入口显示配置中的名称和地址", async () => {
@@ -281,25 +307,33 @@ test("清单外旧地址保留为明确的已保存服务，不把旧 Key 发往
   assert.equal(calls.find((call) => call.command === "verify_key").args.baseUrl, url);
 });
 
-test("没有 Key 也自动检查更新，当前版本不显示安装入口", async () => {
-  const { elements, calls } = await start();
+test("没有 Key 也自动检查，已是最新时不安装，保持打开会再次检查", async () => {
+  let release = null;
+  const { elements, calls, tick } = await start({ update: () => release });
   assert.equal(calls.filter((call) => call.command === "check_update").length, 1);
   assert.equal(calls.some((call) => call.command === "verify_key"), false);
   assert.equal(elements.get("update-status").textContent, "已是最新版本");
-  assert.equal(elements.get("install-update").hidden, true);
+  assert.equal(calls.some((call) => call.command === "install_update"), false);
+  release = { version: "2.0.0" };
+  await tick(30 * 60 * 1000);
+  assert.deepEqual(calls.slice(-2).map((call) => call.command), ["check_update", "install_update"]);
 });
 
-test("发现新版本仅提示，不自动安装；安装点击重复时仅调用一次", async () => {
-  const { elements, calls, releaseInstall } = await start({ update: { version: "1.0.8" }, holdInstall: true });
-  assert.match(elements.get("update-status").textContent, /1\.0\.8/);
-  assert.equal(elements.get("install-update").hidden, false);
-  assert.equal(calls.some((call) => call.command === "install_update"), false);
-  await elements.get("install-update").fire("click");
-  await elements.get("install-update").fire("click");
+test("启动发现新版自动安装一次，安装期间重复检查或恢复联网不会影响 Codex", async () => {
+  const { elements, calls, events, releaseCheck, releaseInstall } = await start({
+    update: { version: "2.0.0" }, holdCheck: true, holdInstall: true,
+  });
+  releaseCheck(); await setImmediate();
+  assert.match(elements.get("update-status").textContent, /2\.0\.0.*即将重启/);
+  await elements.get("check-update").fire("click");
+  await events.fire("online");
+  assert.equal(calls.filter((call) => call.command === "check_update").length, 1);
   assert.equal(calls.filter((call) => call.command === "install_update").length, 1);
+  assert.deepEqual(calls.find((call) => call.command === "install_update").args, {});
   assert.equal(elements.get("api-key").disabled, true);
+  assert.equal(elements.get("open-history").disabled, true);
   releaseInstall(); await setImmediate();
-  assert.equal(elements.get("install-update").disabled, true);
+  assert.equal(elements.get("check-update").disabled, true);
   assert.equal(calls.some((call) => ["restart_codex", "migrate_sessions", "apply_config"].includes(call.command)), false);
 });
 
@@ -309,36 +343,164 @@ test("检查失败不影响 Key 和配置操作，手动检查可重试", async 
   assert.equal(elements.get("api-key").disabled, false);
   await elements.get("check-update").fire("click");
   assert.equal(calls.filter((call) => call.command === "check_update").length, 2);
-  assert.equal(elements.get("install-update").hidden, true);
+  assert.equal(calls.some((call) => call.command === "install_update"), false);
 });
 
 test("慢检查不阻塞配置加载，重复检查不并发请求", async () => {
-  const { elements, calls, releaseCheck } = await start({ holdCheck: true });
+  const { elements, calls, events, releaseCheck } = await start({ holdCheck: true });
   assert.equal(elements.get("api-key").disabled, false);
   assert.equal(elements.get("check-update").disabled, true);
   await elements.get("check-update").fire("click");
+  await events.fire("online");
   assert.equal(calls.filter((call) => call.command === "check_update").length, 1);
   releaseCheck(); await setImmediate();
   assert.equal(elements.get("check-update").disabled, false);
 });
 
-test("下载、校验和安装进度分别显示，签名或安装失败后恢复重试", async () => {
-  const { elements, progress, releaseInstall } = await start({
-    update: { version: "1.0.8" }, installError: "签名校验失败", holdInstall: true,
+test("下载和校验不锁配置，验签失败不安装，延迟进度不会覆盖错误", async () => {
+  const { elements, calls, progress, releaseCheck, tick } = await start({
+    updateError: "签名校验失败", holdCheck: true,
   });
-  await elements.get("install-update").fire("click");
   progress({ stage: "downloading", downloaded: 50, total: 100 });
   assert.match(elements.get("update-status").textContent, /50%/);
+  assert.equal(elements.get("api-key").disabled, false);
   progress({ stage: "downloading", downloaded: 1048576, total: null });
   assert.match(elements.get("update-status").textContent, /1\.0 MB/);
   progress({ stage: "verifying" });
   assert.match(elements.get("update-status").textContent, /校验/);
-  progress({ stage: "installing" });
-  assert.match(elements.get("update-status").textContent, /即将重启/);
-  releaseInstall(); await setImmediate();
-  assert.equal(elements.get("update-status").textContent, "签名校验失败");
-  assert.equal(elements.get("install-update").disabled, false);
+  releaseCheck(); await setImmediate();
+  progress({ stage: "downloading", downloaded: 70, total: 100 });
+  assert.match(elements.get("update-status").textContent, /签名校验失败.*自动重试/);
+  assert.equal(elements.get("check-update").disabled, false);
   assert.equal(elements.get("api-key").disabled, false);
+  await tick(5 * 60 * 1000);
+  assert.equal(calls.filter((call) => call.command === "check_update").length, 2);
+  assert.equal(calls.some((call) => call.command === "install_update"), false);
+});
+
+test("断网后恢复联网立即重新检查并安装，安装失败解锁窗口并定时重试", async () => {
+  let online = false;
+  const { elements, calls, events, tick } = await start({
+    update: () => {
+      if (!online) throw "离线";
+      return { version: "2.0.0" };
+    }, installError: "安装失败",
+  });
+  assert.match(elements.get("update-status").textContent, /离线/);
+  online = true;
+  await events.fire("online");
+  assert.match(elements.get("update-status").textContent, /安装失败/);
+  for (const id of ["check-update", "api-key", "open-history"])
+    assert.equal(elements.get(id).disabled, false);
+  await tick(5 * 60 * 1000);
+  assert.equal(calls.filter((c) => c.command === "install_update").length, 2);
+});
+
+test("下载完成遇到启动复验时等待，复验失败也可继续安装，无需 Key", async () => {
+  let finish;
+  const verifyGate = new Promise((resolve) => { finish = resolve; });
+  const { calls, tick } = await start({
+    apiKey: "old-key", verifyGate, failure: true, update: { version: "2.0.0" },
+  });
+  await tick(2000);
+  assert.equal(calls.some((c) => c.command === "install_update"), false);
+  finish(); await setImmediate();
+  await tick(2000);
+  assert.equal(calls.at(-1).command, "install_update");
+});
+
+test("更新等未应用的高级选项保存和操作弹层关闭后再安装，不重复下载", async () => {
+  const { elements, calls, tick, events, releaseCheck } = await start({
+    apiKey: "test-key", models: [imageModel("other", false)],
+    update: { version: "2.0.0" }, holdCheck: true,
+  });
+  const ws = elements.get("supports-websockets");
+  ws.checked = false; await ws.fire("change");
+  releaseCheck(); await setImmediate();
+  await events.fire("online");
+  await tick(2000);
+  assert.match(elements.get("update-status").textContent, /已就绪/);
+  assert.equal(elements.get("apply").disabled, false);
+  await elements.get("apply").fire("click");
+  await tick(2000);
+  assert.equal(calls.at(-1).command, "apply_config");
+  await elements.get("close-operation").fire("click");
+  await tick(2000);
+  assert.equal(calls.at(-1).command, "install_update");
+  assert.equal(calls.filter((c) => c.command === "check_update").length, 1);
+});
+
+test("更新不会丢弃输入中的 Key 和代理，取消修改后无需确认即安装", async () => {
+  for (const [opts, id] of [[{}, "api-key"], [{ apiKey: "test-key", current: "official" }, "HTTP_PROXY"]]) {
+    const { elements, calls, tick, releaseCheck } = await start({
+      ...opts, update: { version: "2.0.0" }, holdCheck: true,
+    });
+    const field = elements.get(id);
+    const original = field.value;
+    field.value = "draft";
+    releaseCheck(); await setImmediate();
+    await tick(2000);
+    assert.equal(calls.some((c) => c.command === "install_update"), false);
+    field.value = original;
+    await tick(2000);
+    assert.equal(calls.at(-1).command, "install_update");
+  }
+});
+
+test("应用官方配置不算保存公司模型勾选，撤销勾选变更后再安装", async () => {
+  const { elements, calls, tick, releaseCheck } = await start({
+    apiKey: "test-key", models: [imageModel("one", false), imageModel("two", false)],
+    update: { version: "2.0.0" }, holdCheck: true,
+  });
+  const check = elements.get("model-list").children[1].children[0].children[0];
+  check.checked = false; await check.fire("change");
+  await elements.get("profile-official").fire("click");
+  await elements.get("apply").fire("click");
+  await elements.get("close-operation").fire("click");
+  releaseCheck(); await setImmediate();
+  assert.match(elements.get("update-status").textContent, /保存或撤销/);
+  assert.equal(calls.some((c) => c.command === "install_update"), false);
+  await elements.get("profile-company").fire("click");
+  check.checked = true; await check.fire("change");
+  await tick(2000);
+  assert.equal(calls.some((c) => c.command === "install_update"), false);
+  await elements.get("profile-official").fire("click");
+  await tick(2000);
+  assert.equal(calls.at(-1).command, "install_update");
+});
+
+test("应用官方配置后采用后端恢复的默认并发值，不把归一化误判为未保存", async () => {
+  const { elements, calls, tick, releaseCheck } = await start({
+    apiKey: "test-key", advanced: { maxThreads: 6 }, models: [imageModel("one", false)],
+    update: { version: "2.0.0" }, holdCheck: true,
+  });
+  const limit = elements.get("max-threads");
+  limit.value = ""; await limit.fire("input");
+  await elements.get("profile-official").fire("click");
+  releaseCheck(); await setImmediate();
+  await elements.get("apply").fire("click");
+  await elements.get("close-operation").fire("click");
+  assert.equal(Number(limit.value), 3);
+  await tick(2000);
+  assert.equal(calls.at(-1).command, "install_update");
+});
+
+test("待恢复事务下新验证的连接只在内存里，处理会话完成后才自动安装", async () => {
+  const { elements, calls, tick, releaseCheck } = await start({
+    persisted: false, update: { version: "2.0.0" }, holdCheck: true, current: "company",
+  });
+  elements.get("service").value = services[1].url;
+  await elements.get("service").fire("change");
+  elements.get("api-key").value = "new-key";
+  await elements.get("key-form").fire("submit");
+  releaseCheck(); await setImmediate();
+  assert.match(elements.get("update-status").textContent, /恢复/);
+  assert.equal(calls.some((c) => ["install_update", "migrate_sessions"].includes(c.command)), false);
+  await elements.get("sessions").fire("click");
+  await elements.get("start-sessions").fire("click");
+  await elements.get("close-operation").fire("click");
+  await tick(2000);
+  assert.deepEqual(calls.slice(-2).map((c) => c.command), ["migrate_sessions", "install_update"]);
 });
 
 test("切换西柚深圳时清除旧 Key，新 Key 仅发往深圳地址", async () => {
@@ -395,6 +557,38 @@ test("打开页面不把默认值变成手动覆盖，已有手动选择在重�
     { "gpt-disabled": false, "other-image": true });
 });
 
+
+test("公司高级选项默认启用 WS，预览与应用提交同一值，手动关闭后复验保留", async () => {
+  const { elements, calls } = await start({
+    apiKey: "test-key", models: [officialModel("gpt-6.3-astra", [], [])],
+  });
+  await elements.get("advanced-nav").fire("click");
+  const ws = elements.get("supports-websockets");
+  assert.equal(elements.get("advanced-options").hidden, false);
+  assert.equal(ws.checked, true);
+  assert.equal(ws.disabled, false);
+  assert.equal(elements.get("remote-compaction").disabled, true);
+  assert.equal(elements.get("preserve-login").checked, false);
+  for (const enabled of [true, false]) {
+    if (!enabled) {
+      ws.checked = false;
+      await ws.fire("change");
+    }
+    await elements.get("preview").fire("click");
+    await elements.get("close-preview").fire("click");
+    await elements.get("apply").fire("click");
+    await elements.get("close-operation").fire("click");
+    for (const command of ["preview_config", "apply_config"]) {
+      assert.equal(calls.filter((c) => c.command === command).at(-1).args.advanced.supportsWebsockets, enabled);
+    }
+  }
+  await elements.get("change-key").fire("click");
+  await elements.get("key-form").fire("submit");
+  assert.equal(ws.checked, false);
+  await elements.get("profile-official").fire("click");
+  assert.equal(elements.get("advanced-nav").disabled, true);
+  assert.equal(elements.get("company-settings").hidden, true);
+});
 
 test("保留登录态在高级选项的远程压缩下方，旧设置和新页面均默认不勾选", async () => {
   const advancedHtml = html.split('id="advanced-options"')[1].split("</section>")[0];
@@ -540,6 +734,7 @@ test("搜索不丢失勾选，含官方 GPT 时整站压缩锁定 V2，取消勾
   const search = elements.get("model-search");
   assert.equal(remote.checked, true);
   assert.equal(remote.disabled, true);
+  assert.equal(elements.get("remote-fixed").hidden, false);
   search.value = "OTHER";
   await search.fire("input");
   assert.equal(rows[0].hidden, true);
@@ -555,6 +750,7 @@ test("搜索不丢失勾选，含官方 GPT 时整站压缩锁定 V2，取消勾
   assert.equal(rows[1].dataset.active, "true");
   assert.equal(remote.checked, false);
   assert.equal(remote.disabled, false);
+  assert.equal(elements.get("remote-fixed").hidden, true);
   assert.equal(elements.get("subagent-reasoning").value, "");
   await elements.get("advanced-nav").fire("click");
   assert.equal(elements.get("advanced-options").hidden, false);

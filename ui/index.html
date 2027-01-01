@@ -94,9 +94,8 @@
           </button>
         </div>
         <div id="update-panel" aria-label="软件更新">
-          <button id="check-update" type="button"><svg><use href="#download"/></svg>检查更新<small id="app-version">1.0.21</small></button>
+          <button id="check-update" type="button" title="已开启自动更新。点击立即检查，新版本将自动安装并重启本工具。"><svg><use href="#download"/></svg>检查更新<small id="app-version">1.0.22</small></button>
           <p id="update-status" role="status" aria-live="polite">正在检查更新…</p>
-          <button id="install-update" class="primary" type="button" title="更新并重启 Codex Rrelay" hidden>更新并重启</button>
         </div>
       </aside>
       <div class="workspace">
@@ -186,10 +185,21 @@
                   min="1" max="4294967295" step="1" placeholder="留空不覆盖 Codex 默认值" /></label>
               </div>
               <p class="hint">两项独立设置。Codex 优先使用工具输出上限，清空后移除该覆盖值。</p>
-              <label class="remote-option">
-                <input id="remote-compaction" type="checkbox" aria-describedby="remote-hint" />远程压缩 V2
-              </label>
-              <p id="remote-hint" class="hint"></p>
+              <div class="fields connection-options">
+                <div>
+                  <label class="remote-option">
+                    <input id="supports-websockets" type="checkbox" checked aria-describedby="ws-hint" />WebSocket（WS）
+                  </label>
+                  <p id="ws-hint" class="hint">默认开启。服务不支持 WS 时，取消勾选后重新应用。</p>
+                </div>
+                <div>
+                  <label class="remote-option">
+                    <input id="remote-compaction" type="checkbox" aria-describedby="remote-hint" />远程压缩 V2
+                    <span id="remote-fixed" hidden>固定开启</span>
+                  </label>
+                  <p id="remote-hint" class="hint"></p>
+                </div>
+              </div>
               <label class="remote-option">
                 <input id="preserve-login" type="checkbox" aria-describedby="preserve-login-hint" />保留登录态
               </label>

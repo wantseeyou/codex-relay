@@ -13,6 +13,8 @@ let ready = false;
 let verified = false;
 let currentProfile = "unconfigured";
 let profile = "company";
+let savedSelection = null;
+let recoveryPending = false;
 let advancedOpen = false;
 let modelRows = [];
 const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
@@ -260,9 +262,10 @@ function renderCompaction() {
   const enabled = fixed || settings.advanced.remoteCompaction === true;
   $("remote-compaction").checked = enabled;
   $("remote-compaction").disabled = busy || !verified || fixed;
+  $("remote-fixed").hidden = !fixed;
   $("remote-hint").textContent = fixed
-    ? "已勾选官方目录中的 GPT，所有公司模型固定使用 Responses V2 远程压缩。"
-    : "对整个公司服务生效。需服务支持 Responses V2，关闭时由客户端生成摘要。";
+    ? "已勾选官方目录中的 GPT，所有公司模型共用 V2 远程压缩。"
+    : "公司服务需支持 Responses V2，关闭后由客户端生成摘要。";
   $("compaction-status").title = $("remote-hint").textContent;
   $("compaction-label").textContent = fixed ? "远程压缩 V2 · 固定开启"
     : enabled ? "远程压缩 V2 · 已开启" : "远程压缩 · 已关闭";
@@ -572,19 +575,39 @@ function renderAdvanced() {
   $("max-threads").value = advanced.maxThreads ?? "";
   $("model-truncation-token-limit").value = advanced.modelTruncationTokenLimit ?? "";
   $("tool-output-token-limit").value = advanced.toolOutputTokenLimit ?? "";
+  // 兼容没有 WS 字段的旧设置，不能把用户手动关闭的 false 当成缺省值。
+  advanced.supportsWebsockets ??= true;
+  $("supports-websockets").checked = advanced.supportsWebsockets;
   renderCompaction();
   $("preserve-login").checked = advanced.preserveLogin === true;
 }
 
-// 从当前界面提取统一的预览或应用参数。
-function configSelection() {
-  if (!verified) throw new Error("请先验证 API Key");
-  const modelIds = settings.models
+// 提取可编辑的配置值，预览、应用与未保存判断共用，不包含 Key。
+function selectionValues(source = settings) {
+  const modelIds = source.models
     .filter((model) => model.selected)
     .map((model) => model.id);
+  const imageOverrides = Object.fromEntries(source.models
+    .filter((model) => model.imageInputOverride != null)
+    .map((model) => [model.id, model.imageInputOverride]));
+  return { profile, modelIds, imageOverrides, defaultModel: source.defaultModel,
+    defaultReasoning: source.defaultReasoning || null, advanced: source.advanced };
+}
+
+// 自动更新会重启窗口；未提交的连接、代理或模型选择都需要保留到用户处理完毕。
+function hasUnsavedChanges() {
+  return proxyChanged() ||
+    (ready && ($("service").value !== settings.baseUrl || $("api-key").value !== settings.apiKey)) ||
+    (savedSelection !== null && savedSelection !== JSON.stringify(selectionValues()));
+}
+
+// 仅在提交时校验，用户编辑到一半的空选项也能参与未保存判断。
+function configSelection() {
+  if (!verified) throw new Error("请先验证 API Key");
+  const selection = selectionValues();
+  const { modelIds, advanced } = selection;
   if (profile === "company" && !modelIds.length)
     throw new Error("请至少选择一个模型");
-  const advanced = settings.advanced;
   if (profile === "company") {
     for (const [value, label] of [
       [advanced.modelTruncationTokenLimit, "模型目录截断上限"],
@@ -610,10 +633,7 @@ function configSelection() {
     )
       throw new Error("请在模型列表中勾选高级选项使用的模型");
   }
-  const imageOverrides = Object.fromEntries(settings.models
-    .filter((model) => model.imageInputOverride != null)
-    .map((model) => [model.id, model.imageInputOverride]));
-  return { profile, modelIds, imageOverrides, defaultModel: settings.defaultModel, defaultReasoning: settings.defaultReasoning || null, advanced };
+  return selection;
 }
 
 // 从配置生成服务选项，保留清单外的旧地址，避免把已有 Key 自动发往新服务。
@@ -635,7 +655,7 @@ function renderService() {
   $("verified-service").textContent = (service?.name || "服务") + " · Key 已验证";
 }
 
-// 每次进入配置页前验证 Key，仅成功后保存并开放下一步。
+// 通过验证后开放配置；存在待恢复事务时，新连接只在本次会话里可用。
 async function verify() {
   verified = false;
   renderAccess();
@@ -645,6 +665,7 @@ async function verify() {
   if (!baseUrl) throw new Error("请选择服务");
   const result = await invoke("verify_key", { apiKey, baseUrl });
   settings = result.settings;
+  recoveryPending = result.persisted === false;
   $("verification-warning").textContent = result.warning || "";
   $("verification-warning").hidden = !result.warning;
   $("api-key").value = settings.apiKey;
@@ -653,6 +674,7 @@ async function verify() {
   $("reveal-key").setAttribute("aria-label", "显示 Key");
   $("reveal-key").setAttribute("aria-pressed", "false");
   renderModels();
+  savedSelection = JSON.stringify(selectionValues());
   verified = true;
   advancedOpen = false;
   renderProfile();
@@ -781,6 +803,9 @@ $("tool-output-token-limit").addEventListener("input", () => {
   settings.advanced.toolOutputTokenLimit =
     $("tool-output-token-limit").value === "" ? null : Number($("tool-output-token-limit").value);
 });
+$("supports-websockets").addEventListener("change", () => {
+  settings.advanced.supportsWebsockets = $("supports-websockets").checked;
+});
 $("remote-compaction").addEventListener("change", () => {
   if (!fixedCompaction()) settings.advanced.remoteCompaction = $("remote-compaction").checked;
   renderCompaction();
@@ -796,7 +821,14 @@ $("apply").addEventListener("click", () => {
       if (selection.profile === "company") {
         settings = result.view.settings;
         renderModels();
+      } else {
+        // 官方模式也保存高级选项，用实际保存值回填留空后恢复的默认并发数。
+        settings.advanced = result.view.settings.advanced;
+        renderAdvanced();
       }
+      recoveryPending = false;
+      // 应用官方配置不会提交公司模型的勾选变化，以实际保存的选择为准。
+      savedSelection = JSON.stringify(selectionValues(result.view.settings));
       renderCurrent(result.view);
     });
   } catch (error) {
@@ -843,7 +875,10 @@ $("start-sessions").addEventListener("click", () => {
   const profile = $("session-profile").value;
   if (busy || !verified || (profile !== "company" && profile !== "official")) return;
   $("sessions-dialog").close();
-  runOperation("处理会话", "migrate_sessions", { profile });
+  runOperation("处理会话", "migrate_sessions", { profile }, () => {
+    // 恢复成功后才能确认本次验证的服务和 Key 已写入设置。
+    recoveryPending = false;
+  });
 });
 $("operation-dialog").addEventListener("cancel", (event) => {
   if (busy) event.preventDefault();

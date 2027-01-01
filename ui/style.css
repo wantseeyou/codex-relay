@@ -153,8 +153,6 @@ aside button[aria-pressed="true"] svg { color: var(--ink); }
   max-height: 90px;
   overflow: auto;
 }
-#install-update { margin-top: 9px; justify-content: center; }
-#install-update:disabled { opacity: .65; }
 .workspace, #home-screen, #key-screen, #company-settings, #model-options {
   display: flex;
   flex-direction: column;
@@ -431,8 +429,7 @@ header h1 svg { width: 21px; height: 21px; }
 }
 #key-header #check-update { order: 1; border: none; color: var(--muted); font-size: 12px; }
 #key-header #check-update small { margin: 0; }
-#key-header #update-status, #key-header #install-update { margin: 0; }
-#key-header #update-status { max-height: 48px; text-align: right; }
+#key-header #update-status { margin: 0; max-height: 48px; text-align: right; }
 .routes {
   position: absolute;
   pointer-events: none;
@@ -485,17 +482,20 @@ header h1 svg { width: 21px; height: 21px; }
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px 22px;
 }
-.fields input, .fields select { display: block; margin-top: 6px; }
+.fields input:not([type="checkbox"]), .fields select { display: block; margin-top: 6px; }
 #advanced-options .hint { margin-top: 7px; }
+.connection-options, #advanced-options > .remote-option {
+  padding-top: 14px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
 .remote-option {
   display: flex;
   gap: 9px;
   align-items: center;
-  padding-top: 14px;
-  margin-top: 16px;
-  border-top: 1px solid var(--line);
   font-weight: 550;
 }
+#remote-fixed { color: var(--green); font-size: 12px; }
 footer {
   min-height: 41px;
   display: flex;

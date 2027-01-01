@@ -1062,6 +1062,7 @@ fn service_pending_recovery_keeps_verified_connection_together() {
             models::parse_models(br#"{"data":[{"id":"new-model"}]}"#).unwrap(),
         )
         .unwrap();
+    assert!(!result.persisted);
     assert!(result.warning.unwrap().contains("暂不写入"));
     assert_eq!(result.settings.base_url, "http://172.18.88.3:8080/v1");
     assert_eq!(result.settings.api_key, "pending-test-key");
@@ -1590,6 +1591,96 @@ fn image_overrides_do_not_cross_services() {
         .unwrap();
     assert!(result.settings.models[0].image_input);
     assert_eq!(result.settings.models[0].image_input_override, None);
+}
+
+#[test]
+// 新安装、旧设置和旧预览参数都默认启用 WS，非法取值不能被当成开关。
+fn websockets_default_on_for_new_and_legacy_settings() {
+    assert!(config::Settings::default().advanced.supports_websockets);
+    for advanced in [None, Some(json!({"preserveLogin": true}))] {
+        let mut settings = serde_json::to_value(config::Settings::default()).unwrap();
+        settings.as_object_mut().unwrap().remove("advanced");
+        if let Some(advanced) = advanced {
+            settings["advanced"] = advanced;
+        }
+        let restored: config::Settings = serde_json::from_value(settings).unwrap();
+        assert!(restored.advanced.supports_websockets);
+    }
+    for invalid in [json!("false"), json!(0), json!(null)] {
+        assert!(serde_json::from_value::<config::Advanced>(json!({
+            "supportsWebsockets": invalid
+        }))
+        .is_err());
+    }
+}
+
+#[test]
+// 公司预览与应用只改变 custom 的 WS 能力，同服务复验保持选择，切回官方恢复原配置。
+fn websockets_preview_apply_and_restore_only_custom() {
+    let fixture = Fixture::new(
+        "model_provider = 'openai'\n[model_providers.custom]\nsupports_websockets = false\n[model_providers.codex_relay_company]\nsupports_websockets = false\n",
+    );
+    let original = fixture.config();
+    let mut settings = select(
+        fixture.verify(json!([{"id":"gpt-6-astra"}])),
+        "gpt-6-astra",
+        None,
+    );
+    assert!(settings.advanced.supports_websockets);
+    for enabled in [true, false, true] {
+        let before = fixture.config();
+        settings.advanced.supports_websockets = enabled;
+        let preview = fixture.store.preview("company", settings.clone()).unwrap();
+        let preview: Value = toml_edit::de::from_str(&preview.content).unwrap();
+        assert_eq!(fixture.config(), before);
+        fixture.apply("company", settings.clone()).unwrap();
+        for doc in [preview, fixture.config()] {
+            assert_eq!(doc["model_provider"], "custom");
+            let custom = &doc["model_providers"]["custom"];
+            assert_eq!(custom["supports_websockets"], enabled);
+            assert_eq!(custom["wire_api"], "responses");
+            assert_eq!(custom["base_url"], settings.base_url);
+            assert_eq!(
+                doc["model_providers"][config::LEGACY_PROVIDER],
+                original["model_providers"][config::LEGACY_PROVIDER]
+            );
+        }
+        assert_eq!(
+            fixture
+                .store
+                .view()
+                .unwrap()
+                .settings
+                .advanced
+                .supports_websockets,
+            enabled
+        );
+        settings = fixture.verify(json!([{"id":"gpt-6-astra"}]));
+        assert_eq!(settings.advanced.supports_websockets, enabled);
+    }
+    fixture.apply("official", settings).unwrap();
+    assert_eq!(fixture.config(), original);
+}
+
+#[test]
+// 旧服务手动关闭 WS 不应改变新服务的默认传输方式。
+fn websockets_reset_on_service_change() {
+    let fixture = Fixture::new("");
+    let mut settings = select(fixture.verify(json!([{"id":"other"}])), "other", None);
+    settings.advanced.supports_websockets = false;
+    fixture.apply("company", settings).unwrap();
+    let url = fixture.store.view().unwrap().services[1].url.clone();
+    let models = models::parse_models(br#"{"data":[{"id":"other"}]}"#).unwrap();
+    let result = fixture
+        .store
+        .accept_verified_key(url, "new-test-key".into(), models)
+        .unwrap();
+    assert!(result.persisted);
+    assert!(result.settings.advanced.supports_websockets);
+    assert_eq!(
+        fixture.config()["model_providers"]["custom"]["supports_websockets"],
+        false
+    );
 }
 
 #[test]
